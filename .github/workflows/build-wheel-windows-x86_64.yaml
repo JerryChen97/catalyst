@@ -1,0 +1,733 @@
+name: Build Catalyst Wheel on Windows (x86_64)
+permissions:
+  contents: read
+on:
+  pull_request:
+    types:
+      - opened
+      - reopened
+      - synchronize
+      - labeled
+      - ready_for_review
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+    inputs:
+      lightning_repository:
+        description: 'Build Lightning from this repository to test with lightning.qubit (empty: skip)'
+        type: string
+        required: false
+        default: ''
+      lightning_ref:
+        description: 'Branch, tag or commit of the Lightning repository to build'
+        type: string
+        required: false
+        default: 'main'
+  workflow_call:
+    inputs:
+      branch:
+        description: 'Branch to build from'
+        required: false
+        default: 'main'
+        type: string
+
+# Every C and C++ build uses clang-cl and lld-link, from the LLVM installation of the runner, with
+# the MSVC runtime and Windows SDK of its Visual Studio installation (see "Set up the MSVC developer
+# environment" below). Paths are kept short: the build trees go to C:\b, because some LLVM build
+# paths come close to the 260-character limit of Windows paths.
+env:
+  CC: clang-cl
+  CXX: clang-cl
+  BUILD_ROOT: C:\b
+  # Bump to discard the cached builds of the dependencies, e.g. after changing their build options.
+  WINDOWS_CACHE_VERSION: v1
+
+defaults:
+  run:
+    shell: pwsh
+
+concurrency:
+  group: Build Catalyst Wheel on Windows (x86_64)-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check_if_wheel_build_required:
+    if: github.event.pull_request.draft == false
+    uses: ./.github/workflows/check-for-wheel-build.yml
+
+  constants:
+    needs: [check_if_wheel_build_required]
+    if: needs.check_if_wheel_build_required.outputs.build-wheels == 'true'
+    name: "Set build matrix"
+    uses: ./.github/workflows/constants.yaml
+
+  build-llvm:
+    needs: [constants, check_if_wheel_build_required]
+    if: needs.check_if_wheel_build_required.outputs.build-wheels == 'true'
+    name: Build LLVM / MLIR (Python ${{ needs.constants.outputs.primary_python_version }})
+    runs-on: windows-2022
+    timeout-minutes: 360
+
+    steps:
+    - name: Configure git
+      run: |
+        git config --global core.autocrlf false
+        git config --global core.longpaths true
+
+    - name: Checkout Catalyst repo
+      uses: actions/checkout@v4
+      with:
+        ref: ${{ inputs.branch || github.ref }}
+
+    - name: Restore LLVM Build
+      id: cache-llvm-build
+      uses: actions/cache/restore@v4
+      with:
+        path: ${{ env.BUILD_ROOT }}\llvm
+        key: ${{ runner.os }}-${{ runner.arch }}-llvm-${{ needs.constants.outputs.llvm_version }}-${{ needs.constants.outputs.primary_python_version }}-wheel-build-${{ env.WINDOWS_CACHE_VERSION }}
+        lookup-only: True
+
+    - name: Cache LLVM Source
+      id: cache-llvm-source
+      uses: actions/cache@v4
+      with:
+        path: ${{ github.workspace }}/mlir/llvm-project
+        key: llvm-${{ needs.constants.outputs.llvm_version }}-windows-source
+        lookup-only: ${{ steps.cache-llvm-build.outputs.cache-hit == 'true' }}
+
+    - name: Clone LLVM Submodule
+      if: steps.cache-llvm-source.outputs.cache-hit != 'true'
+      uses: actions/checkout@v4
+      with:
+        repository: llvm/llvm-project
+        ref: ${{ needs.constants.outputs.llvm_version }}
+        path: ${{ github.workspace }}/mlir/llvm-project
+        sparse-checkout: |
+          cmake
+          llvm
+          mlir
+          third-party
+        sparse-checkout-cone-mode: true
+
+    - name: Patch LLVM Source
+      if: steps.cache-llvm-source.outputs.cache-hit != 'true'
+      run: |
+        cd mlir/llvm-project
+        foreach ($patch in "llvm-bufferization-segfault", "llvm-python-bindinggen-annotations",
+                           "llvm-scf-canonicalize-preserve-discardable-attrs") {
+          git apply ../patches/$patch.patch
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+        }
+
+    - name: Setup Python version
+      if: steps.cache-llvm-build.outputs.cache-hit != 'true'
+      uses: actions/setup-python@v5
+      with:
+        python-version: ${{ needs.constants.outputs.primary_python_version }}
+
+    - name: Install Dependencies (Python)
+      if: steps.cache-llvm-build.outputs.cache-hit != 'true'
+      run: |
+        python -m pip install numpy "nanobind<2.13" pybind11 PyYAML "cmake<4" ninja
+
+    - name: Set up the MSVC developer environment
+      if: steps.cache-llvm-build.outputs.cache-hit != 'true'
+      run: |
+        $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+        $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+        $before = @{}
+        Get-ChildItem env: | ForEach-Object { $before[$_.Name] = $_.Value }
+        cmd /c "`"$vs\VC\Auxiliary\Build\vcvars64.bat`" > nul && set" | ForEach-Object {
+          if ($_ -match '^([^=]+)=(.*)$' -and $before[$matches[1]] -ne $matches[2]) {
+            "$($matches[1])=$($matches[2])" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          }
+        }
+        clang-cl --version
+        lld-link --version
+        Get-PSDrive -PSProvider FileSystem
+
+    - name: Build LLVM / MLIR
+      if: steps.cache-llvm-build.outputs.cache-hit != 'true'
+      run: |
+        $numpy_include = python -c "import numpy as np; print(np.get_include())"
+        cmake -G Ninja -S mlir/llvm-project/llvm -B $env:BUILD_ROOT\llvm `
+              -DCMAKE_BUILD_TYPE=Release `
+              -DCMAKE_C_COMPILER=clang-cl `
+              -DCMAKE_CXX_COMPILER=clang-cl `
+              -DCMAKE_LINKER=lld-link `
+              -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreadedDLL `
+              -DLLVM_ENABLE_PROJECTS=mlir `
+              -DLLVM_TARGETS_TO_BUILD=host `
+              -DLLVM_ENABLE_ASSERTIONS=ON `
+              -DLLVM_BUILD_EXAMPLES=OFF `
+              -DLLVM_INCLUDE_BENCHMARKS=OFF `
+              -DLLVM_INCLUDE_EXAMPLES=OFF `
+              -DMLIR_ENABLE_BINDINGS_PYTHON=ON `
+              -DLLVM_INSTALL_UTILS=ON `
+              -DLLVM_ENABLE_ZLIB=OFF `
+              -DLLVM_ENABLE_ZSTD=OFF `
+              -DLLVM_ENABLE_LIBXML2=OFF `
+              -DLLVM_PARALLEL_LINK_JOBS=2 `
+              -DPython_EXECUTABLE="$((Get-Command python).Source)" `
+              -DPython3_EXECUTABLE="$((Get-Command python).Source)" `
+              -DPython3_NumPy_INCLUDE_DIRS="$numpy_include"
+        if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+        # Catalyst needs the LLVM and MLIR libraries, MLIRTestDialect (linked by catalyst-cli), the
+        # MLIR runner libraries that compiled programs load, and the tools of the build and tests.
+        cmake --build $env:BUILD_ROOT\llvm --target `
+              llvm-libraries mlir-libraries MLIRTestDialect `
+              mlir_c_runner_utils mlir_async_runtime mlir_float16_utils `
+              mlir-opt mlir-tblgen llvm-tblgen llvm-config FileCheck not count
+        if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+        # The object files are only needed to rebuild LLVM: drop them to keep the cache small.
+        Get-ChildItem -Path $env:BUILD_ROOT\llvm -Recurse -Filter *.obj | Remove-Item -Force
+        Get-PSDrive -PSProvider FileSystem
+
+    - name: Save LLVM Build
+      if: steps.cache-llvm-build.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v4
+      with:
+        path: ${{ env.BUILD_ROOT }}\llvm
+        key: ${{ steps.cache-llvm-build.outputs.cache-primary-key }}
+
+  build-dependencies:
+    needs: [constants, build-llvm]
+    name: Build ${{ matrix.dependency }}
+    runs-on: windows-2022
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        dependency: [stablehlo, enzyme]
+
+    steps:
+    - name: Configure git
+      run: |
+        git config --global core.autocrlf false
+        git config --global core.longpaths true
+
+    - name: Checkout Catalyst repo
+      uses: actions/checkout@v4
+      with:
+        ref: ${{ inputs.branch || github.ref }}
+
+    - name: Set cache keys
+      id: keys
+      run: |
+        $prefix = "${{ runner.os }}-${{ runner.arch }}"
+        if ("${{ matrix.dependency }}" -eq "stablehlo") {
+          "source=stablehlo-${{ needs.constants.outputs.stablehlo_version }}-windows-source" >> $env:GITHUB_OUTPUT
+          "build=$prefix-stablehlo-${{ needs.constants.outputs.stablehlo_version }}-llvm-${{ needs.constants.outputs.llvm_version }}-wheel-build-${{ env.WINDOWS_CACHE_VERSION }}" >> $env:GITHUB_OUTPUT
+        } else {
+          "source=enzyme-${{ needs.constants.outputs.enzyme_version }}-windows-source" >> $env:GITHUB_OUTPUT
+          "build=$prefix-enzyme-${{ needs.constants.outputs.llvm_version }}-${{ needs.constants.outputs.enzyme_version }}-wheel-build-${{ env.WINDOWS_CACHE_VERSION }}" >> $env:GITHUB_OUTPUT
+        }
+
+    - name: Check Build Cache
+      id: cache-build
+      uses: actions/cache/restore@v4
+      with:
+        path: ${{ env.BUILD_ROOT }}\${{ matrix.dependency }}
+        key: ${{ steps.keys.outputs.build }}
+        lookup-only: True
+
+    - name: Cache Source
+      id: cache-source
+      uses: actions/cache@v4
+      with:
+        path: ${{ github.workspace }}/mlir/${{ matrix.dependency == 'stablehlo' && 'stablehlo' || 'Enzyme' }}
+        key: ${{ steps.keys.outputs.source }}
+
+    - name: Clone Stablehlo Submodule
+      if: matrix.dependency == 'stablehlo' && steps.cache-source.outputs.cache-hit != 'true'
+      uses: actions/checkout@v4
+      with:
+        repository: openxla/stablehlo
+        ref: ${{ needs.constants.outputs.stablehlo_version }}
+        path: ${{ github.workspace }}/mlir/stablehlo
+
+    - name: Clone Enzyme Submodule
+      if: matrix.dependency == 'enzyme' && steps.cache-source.outputs.cache-hit != 'true'
+      uses: actions/checkout@v4
+      with:
+        repository: EnzymeAD/Enzyme
+        ref: ${{ needs.constants.outputs.enzyme_version }}
+        path: ${{ github.workspace }}/mlir/Enzyme
+
+    - name: Patch Enzyme Source
+      if: matrix.dependency == 'enzyme' && steps.cache-source.outputs.cache-hit != 'true'
+      run: |
+        cd mlir/Enzyme
+        git apply ../patches/enzyme-nvvm-fabs-intrinsics.patch
+
+    - name: Get Cached LLVM Source
+      if: steps.cache-build.outputs.cache-hit != 'true'
+      uses: actions/cache/restore@v4
+      with:
+        path: ${{ github.workspace }}/mlir/llvm-project
+        key: llvm-${{ needs.constants.outputs.llvm_version }}-windows-source
+        fail-on-cache-miss: True
+
+    - name: Get Cached LLVM Build
+      if: steps.cache-build.outputs.cache-hit != 'true'
+      uses: actions/cache/restore@v4
+      with:
+        path: ${{ env.BUILD_ROOT }}\llvm
+        key: ${{ runner.os }}-${{ runner.arch }}-llvm-${{ needs.constants.outputs.llvm_version }}-${{ needs.constants.outputs.primary_python_version }}-wheel-build-${{ env.WINDOWS_CACHE_VERSION }}
+        fail-on-cache-miss: True
+
+    - name: Setup Python version
+      if: steps.cache-build.outputs.cache-hit != 'true'
+      uses: actions/setup-python@v5
+      with:
+        python-version: ${{ needs.constants.outputs.primary_python_version }}
+
+    - name: Install Dependencies (Python)
+      if: steps.cache-build.outputs.cache-hit != 'true'
+      run: |
+        python -m pip install "cmake<4" ninja
+
+    - name: Set up the MSVC developer environment
+      if: steps.cache-build.outputs.cache-hit != 'true'
+      run: |
+        $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+        $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+        $before = @{}
+        Get-ChildItem env: | ForEach-Object { $before[$_.Name] = $_.Value }
+        cmd /c "`"$vs\VC\Auxiliary\Build\vcvars64.bat`" > nul && set" | ForEach-Object {
+          if ($_ -match '^([^=]+)=(.*)$' -and $before[$matches[1]] -ne $matches[2]) {
+            "$($matches[1])=$($matches[2])" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          }
+        }
+        clang-cl --version
+
+    - name: Build Stablehlo Dialect
+      if: matrix.dependency == 'stablehlo' && steps.cache-build.outputs.cache-hit != 'true'
+      run: |
+        cmake -G Ninja -S mlir/stablehlo -B $env:BUILD_ROOT\stablehlo `
+              -DCMAKE_BUILD_TYPE=Release `
+              -DCMAKE_C_COMPILER=clang-cl `
+              -DCMAKE_CXX_COMPILER=clang-cl `
+              -DCMAKE_LINKER=lld-link `
+              -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreadedDLL `
+              -DMLIR_DIR="$env:BUILD_ROOT/llvm/lib/cmake/mlir" `
+              -DLLVM_ENABLE_ASSERTIONS=ON `
+              -DLLVM_ENABLE_ZLIB=OFF `
+              -DSTABLEHLO_ENABLE_BINDINGS_PYTHON=OFF `
+              -DSTABLEHLO_ENABLE_SPLIT_DWARF=OFF `
+              -DSTABLEHLO_ENABLE_LLD=OFF
+        if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+        # Build the StableHLO libraries that Catalyst links (STABLEHLO_LIBS in mlir/CMakeLists.txt).
+        $cmakelists = Get-Content mlir/CMakeLists.txt -Raw
+        $libs = [regex]::Match($cmakelists, 'set\(STABLEHLO_LIBS([^)]*)\)').Groups[1].Value -split '\s+' | Where-Object { $_ }
+        cmake --build $env:BUILD_ROOT\stablehlo --target @libs
+        if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+        Get-ChildItem -Path $env:BUILD_ROOT\stablehlo -Recurse -Filter *.obj | Remove-Item -Force
+
+    - name: Build Enzyme
+      if: matrix.dependency == 'enzyme' && steps.cache-build.outputs.cache-hit != 'true'
+      run: |
+        # Enzyme sets GCC-style flags unless it is configured with presets. Use the flags of LLVM's
+        # own libraries instead: no RTTI and no exceptions, like the LLVM build it extends.
+        cmake -G Ninja -S mlir/Enzyme/enzyme -B $env:BUILD_ROOT\enzyme `
+              -DCMAKE_BUILD_TYPE=Release `
+              -DCMAKE_C_COMPILER=clang-cl `
+              -DCMAKE_CXX_COMPILER=clang-cl `
+              -DCMAKE_LINKER=lld-link `
+              -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreadedDLL `
+              -DLLVM_DIR="$env:BUILD_ROOT/llvm/lib/cmake/llvm" `
+              -DENZYME_STATIC_LIB=ON `
+              -DENZYME_CONFIGURED_WITH_PRESETS=ON `
+              -DENZYME_ENABLE_PLUGINS=OFF `
+              -DENZYME_CLANG=OFF `
+              -DENZYME_BC_LOADER=OFF `
+              -DCMAKE_CXX_FLAGS="/DWIN32 /D_WINDOWS /GR- /EHs-c- -D_HAS_EXCEPTIONS=0" `
+              -DCMAKE_POLICY_DEFAULT_CMP0116=NEW
+        if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+        cmake --build $env:BUILD_ROOT\enzyme --target EnzymeStatic-22
+        if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+        Get-ChildItem -Path $env:BUILD_ROOT\enzyme -Recurse -Filter *.obj | Remove-Item -Force
+
+    - name: Save Build
+      if: steps.cache-build.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v4
+      with:
+        path: ${{ env.BUILD_ROOT }}\${{ matrix.dependency }}
+        key: ${{ steps.keys.outputs.build }}
+
+  catalyst-windows-wheels-x86_64:
+    needs: [constants, build-llvm, build-dependencies]
+    name: Build Wheels (Python ${{ matrix.python_version }})
+    runs-on: windows-2022
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        python_version: ${{ fromJson(needs.constants.outputs.python_versions) }}
+
+    steps:
+    - name: Configure git
+      run: |
+        git config --global core.autocrlf false
+        git config --global core.longpaths true
+
+    - name: Checkout Catalyst repo
+      uses: actions/checkout@v4
+      with:
+        ref: ${{ inputs.branch || github.ref }}
+
+    - name: Setup Python version
+      uses: actions/setup-python@v5
+      with:
+        python-version: ${{ matrix.python_version }}
+
+    - name: Install Dependencies (Python)
+      run: |
+        python -m pip install numpy "nanobind<2.13" pybind11 PyYAML "cmake<4" ninja "scipy-openblas32>=0.3.26,<0.3.33"
+
+    - name: Get Cached LLVM Source
+      uses: actions/cache/restore@v4
+      with:
+        path: ${{ github.workspace }}/mlir/llvm-project
+        key: llvm-${{ needs.constants.outputs.llvm_version }}-windows-source
+        fail-on-cache-miss: True
+
+    - name: Get Cached LLVM Build
+      uses: actions/cache/restore@v4
+      with:
+        path: ${{ env.BUILD_ROOT }}\llvm
+        key: ${{ runner.os }}-${{ runner.arch }}-llvm-${{ needs.constants.outputs.llvm_version }}-${{ needs.constants.outputs.primary_python_version }}-wheel-build-${{ env.WINDOWS_CACHE_VERSION }}
+        fail-on-cache-miss: True
+
+    - name: Get Cached Stablehlo Source
+      uses: actions/cache/restore@v4
+      with:
+        path: ${{ github.workspace }}/mlir/stablehlo
+        key: stablehlo-${{ needs.constants.outputs.stablehlo_version }}-windows-source
+        fail-on-cache-miss: True
+
+    - name: Get Cached Stablehlo Build
+      uses: actions/cache/restore@v4
+      with:
+        path: ${{ env.BUILD_ROOT }}\stablehlo
+        key: ${{ runner.os }}-${{ runner.arch }}-stablehlo-${{ needs.constants.outputs.stablehlo_version }}-llvm-${{ needs.constants.outputs.llvm_version }}-wheel-build-${{ env.WINDOWS_CACHE_VERSION }}
+        fail-on-cache-miss: True
+
+    - name: Get Cached Enzyme Source
+      uses: actions/cache/restore@v4
+      with:
+        path: ${{ github.workspace }}/mlir/Enzyme
+        key: enzyme-${{ needs.constants.outputs.enzyme_version }}-windows-source
+        fail-on-cache-miss: True
+
+    - name: Get Cached Enzyme Build
+      uses: actions/cache/restore@v4
+      with:
+        path: ${{ env.BUILD_ROOT }}\enzyme
+        key: ${{ runner.os }}-${{ runner.arch }}-enzyme-${{ needs.constants.outputs.llvm_version }}-${{ needs.constants.outputs.enzyme_version }}-wheel-build-${{ env.WINDOWS_CACHE_VERSION }}
+        fail-on-cache-miss: True
+
+    - name: Set up the MSVC developer environment
+      run: |
+        $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+        $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+        $before = @{}
+        Get-ChildItem env: | ForEach-Object { $before[$_.Name] = $_.Value }
+        cmd /c "`"$vs\VC\Auxiliary\Build\vcvars64.bat`" > nul && set" | ForEach-Object {
+          if ($_ -match '^([^=]+)=(.*)$' -and $before[$matches[1]] -ne $matches[2]) {
+            "$($matches[1])=$($matches[2])" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          }
+        }
+        clang-cl --version
+
+    # Build Catalyst-Runtime
+    - name: Build Catalyst-Runtime
+      run: |
+        cmake -G Ninja -S runtime -B $env:BUILD_ROOT\runtime `
+              -DCMAKE_BUILD_TYPE=Release `
+              -DCMAKE_C_COMPILER=clang-cl `
+              -DCMAKE_CXX_COMPILER=clang-cl `
+              -DCMAKE_LINKER=lld-link `
+              -DCMAKE_LIBRARY_OUTPUT_DIRECTORY="$env:BUILD_ROOT/runtime/lib" `
+              -DPython_EXECUTABLE="$((Get-Command python).Source)" `
+              -DENABLE_OPENQASM=OFF `
+              -DENABLE_OQD=OFF `
+              -DRUNTIME_ENABLE_WARNINGS=OFF `
+              -DMLIR_INCLUDE_DIRS="${{ github.workspace }}/mlir/llvm-project/mlir/include"
+        if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+        cmake --build $env:BUILD_ROOT\runtime --target `
+              rt_capi rt_rsdecomp rt_decoder rtd_null_qubit catalyst_callback_registry `
+              runner_tests_qir_runtime runner_tests_mbqc_runtime runner_tests_rsdecomp_runtime runner_tests_decoder_runtime
+        if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+    - name: Test Catalyst-Runtime
+      run: |
+        foreach ($test in "qir", "mbqc", "rsdecomp", "decoder") {
+          & "$env:BUILD_ROOT\runtime\lib\runner_tests_${test}_runtime.exe"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+        }
+
+    # Build Quantum and Gradient Dialects
+    - name: Build MLIR Dialects
+      run: |
+        $python = (Get-Command python).Source
+        $numpy_include = python -c "import numpy as np; print(np.get_include())"
+        cmake -G Ninja -S mlir -B $env:BUILD_ROOT\quantum `
+              -DCMAKE_BUILD_TYPE=Release `
+              -DCMAKE_C_COMPILER=clang-cl `
+              -DCMAKE_CXX_COMPILER=clang-cl `
+              -DCMAKE_LINKER=lld-link `
+              -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreadedDLL `
+              -DLLVM_ENABLE_ASSERTIONS=ON `
+              -DQUANTUM_ENABLE_BINDINGS_PYTHON=ON `
+              -DCATALYST_ENABLE_WARNINGS=OFF `
+              -DPython_EXECUTABLE="$python" `
+              -DPython3_EXECUTABLE="$python" `
+              -DPython3_NumPy_INCLUDE_DIRS="$numpy_include" `
+              -DMLIR_DIR="$env:BUILD_ROOT/llvm/lib/cmake/mlir" `
+              -DLLVM_DIR="$env:BUILD_ROOT/llvm/lib/cmake/llvm" `
+              -DLLVM_EXTERNAL_LIT="$env:BUILD_ROOT/llvm/bin/llvm-lit.py" `
+              -DSTABLEHLO_DIR="${{ github.workspace }}/mlir/stablehlo" `
+              -DSTABLEHLO_BUILD_DIR="$env:BUILD_ROOT/stablehlo" `
+              -DEnzyme_DIR="$env:BUILD_ROOT/enzyme" `
+              -DENZYME_SRC_DIR="${{ github.workspace }}/mlir/Enzyme" `
+              -DLLVM_ENABLE_ZLIB=OFF `
+              -DLLVM_ENABLE_ZSTD=OFF `
+              -DLLVM_ENABLE_LLD=OFF
+        if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+        cmake --build $env:BUILD_ROOT\quantum --target `
+              catalyst-cli QuantumPythonModules default_pipelines QuantumPythonDecompositions
+        if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+    - name: Build wheel
+      run: |
+        python bin/assemble_windows_wheel.py `
+               --llvm-build $env:BUILD_ROOT\llvm `
+               --runtime-build $env:BUILD_ROOT\runtime `
+               --dialects-build $env:BUILD_ROOT\quantum
+        if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+        # As in `make wheel`: build a first wheel, install it with the pinned PennyLane and
+        # Lightning, precompile the decomposition rules with it, and package them in the final wheel.
+        python -m pip wheel --no-deps . -w bootstrap_dist
+        if ($LASTEXITCODE) { exit $LASTEXITCODE }
+        $bootstrap = (Get-ChildItem bootstrap_dist\*.whl).FullName
+        python -m pip install $bootstrap --extra-index-url https://test.pypi.org/simple
+        if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+        function Get-Requirement($name, $package) {
+          $version = (Select-String -Path .dep-versions -Pattern "^$name=(.*)$").Matches[0].Groups[1].Value.Trim()
+          if ($version -like 'git+*') { "$package @ $version" } else { "$package==$version" }
+        }
+        $catalyst_version = python -c "from importlib.metadata import version; print(version('pennylane-catalyst'))"
+        python -m pip install "pennylane-catalyst==$catalyst_version" `
+                              (Get-Requirement pennylane pennylane2) `
+                              --extra-index-url https://test.pypi.org/simple
+        if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+        # Lightning uploads its Windows wheels to TestPyPI less often than its Linux and macOS wheels,
+        # so the pinned development version may have none. Then keep the Lightning that PennyLane
+        # pulled in: the newest version with a Windows wheel.
+        python -m pip install --only-binary=:all: (Get-Requirement lightning pennylane-lightning) `
+                              --extra-index-url https://test.pypi.org/simple
+        if ($LASTEXITCODE) {
+          $lightning_version = python -c "from importlib.metadata import version; print(version('pennylane-lightning'))"
+          Write-Warning "The pinned Lightning version has no Windows wheel: using pennylane-lightning $lightning_version"
+          $global:LASTEXITCODE = 0
+        }
+
+        python -m catalyst.decomposition.precompile_decomposition_rules
+        if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+        $rules = python -c "from catalyst.utils.runtime_environment import PRECOMPILED_BYTECODE_PATH; print(PRECOMPILED_BYTECODE_PATH)"
+        New-Item -ItemType Directory -Force -Path frontend/catalyst/resources | Out-Null
+        Copy-Item $rules, ([IO.Path]::ChangeExtension($rules, ".json")) -Destination frontend/catalyst/resources/
+
+        python -m pip wheel --no-deps . -w dist
+        if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+    - name: Upload Wheel Artifact
+      uses: actions/upload-artifact@v4
+      with:
+        name: catalyst-windows_x86_64-wheel-py-${{ matrix.python_version }}.zip
+        path: ${{ github.workspace }}/dist/
+        retention-days: 14
+
+  test-wheels:
+    needs: [constants, catalyst-windows-wheels-x86_64]
+    strategy:
+      fail-fast: false
+      matrix:
+        python_version: ${{ fromJson(needs.constants.outputs.python_test_versions) }}
+
+    name: Test Wheels (Python ${{ matrix.python_version }}) on Windows x86_64
+    runs-on: windows-2022
+    timeout-minutes: 240
+    env:
+      PYTEST_ADDOPTS: --dist=worksteal
+
+    steps:
+    - name: Configure git
+      run: |
+        git config --global core.autocrlf false
+        git config --global core.longpaths true
+
+    - name: Checkout Catalyst repo
+      uses: actions/checkout@v4
+      with:
+        ref: ${{ inputs.branch || github.ref }}
+
+    # choose FORWARD_COMPAT_BASE_VERSION if python version > FORWARD_COMPAT_BASE_VERSION
+    - name: Determine which python build version to use
+      id: python_build_version
+      env:
+        FORWARD_COMPAT_BASE_VERSION: ${{ needs.constants.outputs.forward_compat_python_version }}
+        IS_VERSION_SUPPORTED: ${{ contains(fromJson(needs.constants.outputs.python_versions), matrix.python_version) }}
+      run: |
+        if ($env:IS_VERSION_SUPPORTED -eq "true") {
+          "python_build_version=${{ matrix.python_version }}" >> $env:GITHUB_OUTPUT
+        } else {
+          "python_build_version=$env:FORWARD_COMPAT_BASE_VERSION" >> $env:GITHUB_OUTPUT
+        }
+
+    - name: Download Wheel Artifact
+      uses: actions/download-artifact@v4
+      with:
+        name: catalyst-windows_x86_64-wheel-py-${{ steps.python_build_version.outputs.python_build_version }}.zip
+        path: ${{ github.workspace }}/dist
+
+    - name: Setup Python version
+      uses: actions/setup-python@v5
+      with:
+        python-version: ${{ matrix.python_version }}
+
+    - name: Install Python dependencies
+      run: |
+        python -m pip install pytest pytest-xdist pytest-mock
+
+    - name: Install Catalyst
+      run: |
+        function Get-Requirement($name, $package) {
+          $version = (Select-String -Path .dep-versions -Pattern "^$name=(.*)$").Matches[0].Groups[1].Value.Trim()
+          if ($version -like 'git+*') { "$package @ $version" } else { "$package==$version" }
+        }
+        $wheel = (Get-ChildItem dist\*.whl).FullName
+        python -m pip install $wheel `
+                              (Get-Requirement pennylane pennylane2) `
+                              --extra-index-url https://test.pypi.org/simple
+        if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+        # As in the wheel build: use the pinned Lightning version if it has a Windows wheel.
+        python -m pip install --only-binary=:all: (Get-Requirement lightning pennylane-lightning) `
+                              --extra-index-url https://test.pypi.org/simple
+        if ($LASTEXITCODE) {
+          $lightning_version = python -c "from importlib.metadata import version; print(version('pennylane-lightning'))"
+          Write-Warning "The pinned Lightning version has no Windows wheel: using pennylane-lightning $lightning_version"
+          $global:LASTEXITCODE = 0
+        }
+
+    # Lightning does not ship its Catalyst device library for Windows yet. To test with
+    # lightning.qubit, build Lightning from source against the Catalyst headers of this checkout.
+    - name: Build Lightning from source
+      if: inputs.lightning_repository != ''
+      env:
+        LIGHTNING_REPOSITORY: ${{ inputs.lightning_repository }}
+        LIGHTNING_REF: ${{ inputs.lightning_ref }}
+      run: |
+        git clone --depth 1 --branch $env:LIGHTNING_REF "https://github.com/$env:LIGHTNING_REPOSITORY.git" $env:RUNNER_TEMP\lightning
+        if ($LASTEXITCODE) { exit $LASTEXITCODE }
+        # Build the Catalyst device library against the runtime headers of this Catalyst checkout,
+        # and with the OpenBLAS that Catalyst installed.
+        $env:CMAKE_ARGS = "-DLIGHTNING_CATALYST_SRC_PATH=${{ github.workspace }}"
+        $env:SCIPY_OPENBLAS32 = python -c "import scipy_openblas32; print(scipy_openblas32.get_lib_dir())"
+        python -m pip install --no-deps --force-reinstall $env:RUNNER_TEMP\lightning
+        if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+    - name: Run smoke tests
+      env:
+        LIGHTNING_REPOSITORY: ${{ inputs.lightning_repository }}
+      run: |
+        $backends = @("null.qubit")
+        if ($env:LIGHTNING_REPOSITORY) { $backends += "lightning.qubit" }
+        $env:SMOKE_TEST_BACKENDS = $backends -join ","
+        @'
+        import os
+
+        import jax.numpy as jnp
+        import numpy as np
+        import pennylane2 as qp
+
+        import catalyst
+        from catalyst import qjit
+
+        for backend in os.environ["SMOKE_TEST_BACKENDS"].split(","):
+            dev = qp.device(backend, wires=2)
+
+            @qjit
+            @qp.qnode(dev)
+            def circuit(x):
+                qp.RX(x, wires=0)
+                qp.CNOT(wires=[0, 1])
+                return qp.expval(qp.PauliZ(1))
+
+            result = circuit(0.5)
+            print(backend, result)
+            if backend == "lightning.qubit":
+                assert np.allclose(result, np.cos(0.5))
+
+
+        @qjit
+        def linalg(a):
+            return jnp.linalg.solve(a, jnp.array([1.0, 2.0]))
+
+
+        assert np.allclose(linalg(jnp.array([[2.0, 0.0], [0.0, 4.0]])), [0.5, 0.5])
+
+
+        @qjit
+        def with_callback(x):
+            @catalyst.pure_callback
+            def callback(y) -> float:
+                return np.sin(y)
+
+            return callback(x) * 2
+
+
+        assert np.allclose(with_callback(0.3), 2 * np.sin(0.3))
+
+
+        @qjit
+        def gradient(x):
+            return catalyst.grad(lambda y: y**3)(x)
+
+
+        assert np.allclose(gradient(2.0), 12.0)
+        print("Smoke tests passed")
+        '@ | Out-File -Encoding utf8 smoke_test.py
+        python smoke_test.py
+        if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+    - name: Run Python Pytest Tests
+      if: inputs.lightning_repository != ''
+      # The Windows port is new: report the failures without failing the workflow yet.
+      continue-on-error: true
+      run: |
+        python -m pytest frontend/test/pytest -n auto --junitxml=pytest-windows.xml
+        if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+    - name: Upload Test Report
+      if: always() && inputs.lightning_repository != ''
+      uses: actions/upload-artifact@v4
+      with:
+        name: pytest-windows-py-${{ matrix.python_version }}
+        path: pytest-windows.xml
+        if-no-files-found: ignore
+        retention-days: 14

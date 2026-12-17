@@ -16,6 +16,13 @@
 
 <h3>New features since last release</h3>
 
+* Catalyst can now be built and used natively on Windows x86_64, without WSL. Compiled programs
+  are linked into DLLs by the `clang` driver of an LLVM installation, which must be on the `PATH`,
+  against the MSVC runtime of the Visual Studio Build Tools. Asynchronous QNodes,
+  `catalyst.debug.compile_executable`, and the OpenQASM, OQC and OQD devices are not available on
+  Windows yet.
+  [(#XXXX)](https://github.com/PennyLaneAI/catalyst/pull/XXXX)
+
 * PennyLane2 uses Catalyst and program capture (`capture=True`) by default. Features that were
   previously only available with `capture=True` are now available by default.
   [(#3414)](https://github.com/PennyLaneAI/catalyst/pull/3414)
