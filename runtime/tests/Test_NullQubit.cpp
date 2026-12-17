@@ -70,7 +70,7 @@ struct NullQubitRuntimeFixture {
 TEST_CASE("Test success of loading a device", "[NullQubit]") {
     std::unique_ptr<ExecutionContext> driver = std::make_unique<ExecutionContext>();
     std::unique_ptr<QuantumDevice> device(
-        loadDevice("NullQubit", "librtd_null_qubit" + get_dylib_ext()));
+        loadDevice("NullQubit", get_dylib_name("rtd_null_qubit")));
 
     CHECK(device);
 }

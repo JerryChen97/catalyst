@@ -29,11 +29,13 @@
 #define NO_MODIFIERS ((const Modifiers *)NULL)
 
 inline auto get_dylib_ext() -> std::string {
-#ifdef __linux__
-    return ".so";
-#elif defined(__APPLE__)
-    return ".dylib";
-#endif
+    return std::string(Catalyst::Runtime::DynamicLibrary::SharedLibrarySuffix);
+}
+
+/// File name of a runtime shared library, such as "librtd_null_qubit.so" or "rtd_null_qubit.dll".
+inline auto get_dylib_name(const std::string &name) -> std::string {
+    return std::string(Catalyst::Runtime::DynamicLibrary::SharedLibraryPrefix) + name +
+           get_dylib_ext();
 }
 
 static inline Catalyst::Runtime::QuantumDevice *loadDevice(const std::string &device_name,

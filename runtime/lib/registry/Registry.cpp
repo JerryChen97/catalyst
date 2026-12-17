@@ -15,12 +15,22 @@
 #include "nanobind/nanobind.h"
 #include "nanobind/stl/string.h"
 
+#include <cstdarg>
 #include <cstdint>
-#include <dlfcn.h>
 #include <string>
 #include <unordered_map>
 
+#include "DynamicLibrary.hpp"
+
 namespace nb = nanobind;
+namespace dylib = Catalyst::Runtime::DynamicLibrary;
+
+// `callbackCall` is looked up by name from the runtime, so it must be exported from this module.
+#ifdef _WIN32
+#define CATALYST_REGISTRY_EXPORT __declspec(dllexport)
+#else
+#define CATALYST_REGISTRY_EXPORT [[gnu::visibility("default")]]
+#endif
 
 // From PyBind11's documentation:
 //
@@ -44,22 +54,24 @@ class LibraryManager {
 
   public:
     LibraryManager(std::string path) {
-        this->_handle = dlopen(path.c_str(), RTLD_LAZY);
+        std::string error;
+        this->_handle = dylib::open(path, dylib::Lazy, error);
         if (!this->_handle) {
-            throw nb::value_error(dlerror());
+            throw nb::value_error(error.c_str());
         }
     }
 
     ~LibraryManager() {
         if (this->_handle) {
-            dlclose(this->_handle);
+            dylib::close(this->_handle);
         }
     }
 
-    void operator()(long elementSize, UnrankedMemrefType *src, UnrankedMemrefType *dst) {
-        void *f_ptr = dlsym(this->_handle, "memrefCopy");
+    void operator()(int64_t elementSize, UnrankedMemrefType *src, UnrankedMemrefType *dst) {
+        std::string error;
+        void *f_ptr = dylib::getSymbol(this->_handle, "memrefCopy", error);
         if (!f_ptr) {
-            throw nb::value_error(dlerror());
+            throw nb::value_error(error.c_str());
         }
         typedef void (*memrefCopy_t)(int64_t, void *, void *);
         void (*memrefCopy)(int64_t, void *, void *);
@@ -68,17 +80,9 @@ class LibraryManager {
     }
 };
 
-inline const char *ext() {
-#ifdef __APPLE__
-    return ".dylib";
-#elif __linux__
-    return ".so";
-#else
-#error "Only apple and linux are currently supported";
-#endif
+std::string library_name(std::string name) {
+    return std::string(dylib::SharedLibraryPrefix) + name + std::string(dylib::SharedLibrarySuffix);
 }
-
-std::string library_name(std::string name) { return name + ext(); }
 
 void convertResult(nb::handle tuple) {
     nb::object unrankedMemrefPtrSizeTuple = tuple.attr("__getitem__")(0);
@@ -87,18 +91,20 @@ void convertResult(nb::handle tuple) {
     nb::object element_size = unrankedMemrefPtrSizeTuple.attr("__getitem__")(1);
     nb::object unranked_memref_ptr_int = unranked_memref.attr("value");
 
-    void *unranked_memref_ptr = reinterpret_cast<void *>(nb::cast<long>(unranked_memref_ptr_int));
-    long e_size = nb::cast<long>(element_size);
+    // Pointers and sizes are 64-bit, but `long` is 32-bit on Windows.
+    void *unranked_memref_ptr =
+        reinterpret_cast<void *>(nb::cast<intptr_t>(unranked_memref_ptr_int));
+    int64_t e_size = nb::cast<int64_t>(element_size);
 
     nb::object dest = tuple.attr("__getitem__")(1);
 
-    long destAsLong = nb::cast<long>(dest);
-    void *destAsPtr = (void *)(destAsLong);
+    intptr_t destAsInt = nb::cast<intptr_t>(dest);
+    void *destAsPtr = reinterpret_cast<void *>(destAsInt);
 
     UnrankedMemrefType *src = (UnrankedMemrefType *)unranked_memref_ptr;
     UnrankedMemrefType destMemref = {src->rank, destAsPtr};
 
-    std::string libpath = libmlirpath + library_name("/libmlir_c_runner_utils");
+    std::string libpath = libmlirpath + "/" + library_name("mlir_c_runner_utils");
     LibraryManager memrefCopy(libpath);
     memrefCopy(e_size, src, &destMemref);
 }
@@ -112,8 +118,8 @@ void convertResults(nb::list results, nb::list allocated) {
 }
 
 extern "C" {
-[[gnu::visibility("default")]] void callbackCall(int64_t identifier, int64_t count, int64_t retc,
-                                                 va_list args) {
+CATALYST_REGISTRY_EXPORT void callbackCall(int64_t identifier, int64_t count, int64_t retc,
+                                           va_list args) {
     nb::gil_scoped_acquire lock;
     auto it = references->find(identifier);
     if (it == references->end()) {

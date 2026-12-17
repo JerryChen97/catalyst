@@ -16,7 +16,6 @@
 
 #include <cstdint>
 #include <cstdio>
-#include <dlfcn.h>
 #include <filesystem>
 #include <memory>
 #include <mutex>
@@ -27,6 +26,7 @@
 #include <unordered_set>
 
 #include "DataView.hpp"
+#include "DynamicLibrary.hpp"
 #include "Exception.hpp"
 #include "QuantumDevice.hpp"
 
@@ -76,48 +76,54 @@ class SharedLibraryManager final {
   public:
     SharedLibraryManager() = delete;
     explicit SharedLibraryManager(const std::string &filename) {
+        namespace dylib = DynamicLibrary;
 #ifdef __APPLE__
-        auto rtld_flags = RTLD_LAZY;
-        constexpr const char *dl_ext = ".dylib";
+        constexpr int load_mode = dylib::Lazy;
 #else
         // Closing the dynamic library of Lightning simulators with dlclose() where OpenMP
         // directives (in Lightning simulators) are in use would raise memory segfaults.
-        // Note that we use RTLD_NODELETE as a workaround to fix the issue.
-        auto rtld_flags = RTLD_LAZY | RTLD_NODELETE;
-        constexpr const char *dl_ext = ".so";
+        // Note that we use RTLD_NODELETE as a workaround to fix the issue. On Windows, the
+        // equivalent is to pin the module in the process.
+        constexpr int load_mode = dylib::Lazy | dylib::NoDelete;
 #endif
+        constexpr std::string_view dl_ext = dylib::SharedLibrarySuffix;
 
         // Load the supplied library first.
-        _handler = dlopen(filename.c_str(), rtld_flags);
+        std::string primary_error;
+        _handler = dylib::open(filename, load_mode, primary_error);
         if (_handler) {
             return;
         }
 
-        // dlopen() is destructive: capture before any further use.
-        const char *primary_dlerror = dlerror();
-        const std::string primary_error =
-            primary_dlerror ? primary_dlerror : "unknown dlopen error";
-        const std::string err = "dlopen failed to load " + filename + ": " + primary_error;
+        const std::string err = "Failed to load " + filename + ": " + primary_error;
 
-        std::filesystem::path path(filename);
+        std::filesystem::path path = dylib::pathFromUtf8(filename);
         std::error_code ec;
         RT_FAIL_IF(path.has_parent_path() && std::filesystem::exists(path, ec), err.c_str());
 
         // Normalize to the platform-native extension.
-        auto name = path.filename().string();
+        auto name = dylib::pathToUtf8(path.filename());
+        std::string retry_error;
         if (!name.ends_with(dl_ext)) {
             auto dot = name.find_last_of('.');
             if (dot != std::string::npos) {
                 name.resize(dot);
             }
+#ifdef _WIN32
+            // CMake does not prefix DLL names with "lib" on Windows.
+            if (name.starts_with("lib")) {
+                name.erase(0, 3);
+            }
+#endif
             name += dl_ext;
-            path = path.has_parent_path() ? path.parent_path() / name : std::filesystem::path(name);
-            _handler = dlopen(path.c_str(), rtld_flags);
+            path = path.has_parent_path() ? path.parent_path() / dylib::pathFromUtf8(name)
+                                          : dylib::pathFromUtf8(name);
+            _handler = dylib::open(dylib::pathToUtf8(path), load_mode, retry_error);
         }
 
         // Retry with basename via the loader search path.
         if (!_handler && path.has_parent_path()) {
-            _handler = dlopen(name.c_str(), rtld_flags);
+            _handler = dylib::open(name, load_mode, retry_error);
         }
 
         RT_FAIL_IF(!_handler, err.c_str());
@@ -148,7 +154,7 @@ class SharedLibraryManager final {
         // SharedLibraryManager to manage shared libraries.
         //
         // Exercise for the reader, how could one trigger the "cannot create scope list" error?
-        dlclose(_handler);
+        DynamicLibrary::close(_handler);
     }
 
     SharedLibraryManager(const SharedLibraryManager &other) = delete;
@@ -157,8 +163,9 @@ class SharedLibraryManager final {
     SharedLibraryManager &operator=(SharedLibraryManager &&other) = delete;
 
     void *getSymbol(const std::string &symbol) {
-        void *sym = dlsym(_handler, symbol.c_str());
-        RT_FAIL_IF(!sym, dlerror());
+        std::string error;
+        void *sym = DynamicLibrary::getSymbol(_handler, symbol.c_str(), error);
+        RT_FAIL_IF(!sym, error.c_str());
         return sym;
     }
 };
@@ -201,11 +208,8 @@ class RTDevice {
 
     static void _complete_dylib_os_extension(std::string &rtd_lib,
                                              const std::string &name) noexcept {
-#ifdef __linux__
-        rtd_lib = "librtd_" + name + ".so";
-#elif defined(__APPLE__)
-        rtd_lib = "librtd_" + name + ".dylib";
-#endif
+        rtd_lib = std::string(DynamicLibrary::SharedLibraryPrefix) + "rtd_" + name +
+                  std::string(DynamicLibrary::SharedLibrarySuffix);
     }
 
     static void _pl2runtime_device_info(std::string &rtd_lib, std::string &rtd_name) noexcept {

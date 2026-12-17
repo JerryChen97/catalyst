@@ -16,6 +16,7 @@
 #include <cassert>
 #include <chrono>
 #include <concepts>
+#include <cstdint>
 #include <cstdlib>
 #include <ctime>
 #include <filesystem>
@@ -27,8 +28,22 @@
 #include <sstream>
 #include <string>
 #include <string_view>
-#include <sys/time.h>
 #include <utility> // std::forward
+
+#ifdef _WIN32
+// Declared here instead of including <windows.h>, whose macros clash with names in the LLVM and
+// MLIR code that includes this header (Boost.WinAPI takes the same approach). The declarations
+// match the Windows SDK ones, so <windows.h> may still be included before or after this header.
+struct _FILETIME;
+extern "C" {
+__declspec(dllimport) void *__stdcall GetCurrentProcess(void);
+__declspec(dllimport) int __stdcall GetProcessTimes(void *hProcess, _FILETIME *lpCreationTime,
+                                                    _FILETIME *lpExitTime, _FILETIME *lpKernelTime,
+                                                    _FILETIME *lpUserTime);
+}
+#else
+#include <sys/time.h>
+#endif
 
 namespace catalyst::utils {
 
@@ -54,6 +69,34 @@ concept IsRatio = requires {
  */
 template <IsRatio Duration = std::milli> class CPUTimeInstance {
   public:
+#ifdef _WIN32
+    CPUTimeInstance() = default;
+
+    /**
+     * @brief Return the CPU time of the process (user and kernel time, as with
+     * CLOCK_PROCESS_CPUTIME_ID) at the chosen precision.
+     *
+     * @return double
+     */
+    double getTime() {
+        // A FILETIME is a count of 100-nanosecond intervals, split in two 32-bit halves.
+        struct FileTime {
+            std::uint32_t low;
+            std::uint32_t high;
+        } creation{}, exit{}, kernel{}, user{};
+        auto filetime = [](FileTime &time) { return reinterpret_cast<_FILETIME *>(&time); };
+        if (GetProcessTimes(GetCurrentProcess(), filetime(creation), filetime(exit),
+                            filetime(kernel), filetime(user))) {
+            auto ticks = [](const FileTime &time) {
+                return (static_cast<std::uint64_t>(time.high) << 32) | time.low;
+            };
+            const double nanoseconds = 100.0 * static_cast<double>(ticks(kernel) + ticks(user));
+            return nanoseconds * static_cast<double>(Duration::den) /
+                   static_cast<double>(std::nano::den);
+        }
+        return 0.0;
+    }
+#else
     CPUTimeInstance() : t{} {}
 
     /**
@@ -70,6 +113,7 @@ template <IsRatio Duration = std::milli> class CPUTimeInstance {
 
   private:
     timespec t;
+#endif
 };
 
 /// Width of the stage-name column in the diagnostics console output.

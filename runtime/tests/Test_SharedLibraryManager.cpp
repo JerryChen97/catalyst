@@ -23,16 +23,23 @@
 using namespace Catalyst::Runtime;
 using Catch::Matchers::ContainsSubstring;
 
-#ifdef __APPLE__
+#if defined(_WIN32)
+constexpr const char *kPlatformPrefix = "";
+constexpr const char *kPlatformExt = ".dll";
+constexpr const char *kWrongExt = ".so";
+#elif defined(__APPLE__)
+constexpr const char *kPlatformPrefix = "lib";
 constexpr const char *kPlatformExt = ".dylib";
 constexpr const char *kWrongExt = ".so";
 #else
+constexpr const char *kPlatformPrefix = "lib";
 constexpr const char *kPlatformExt = ".so";
 constexpr const char *kWrongExt = ".dylib";
 #endif
 
 static const std::string kNullQubitAbs = RTD_NULL_QUBIT_LIB;
-static const std::string kNullQubitBasename = std::string("librtd_null_qubit") + kPlatformExt;
+static const std::string kNullQubitBasename =
+    std::string(kPlatformPrefix) + "rtd_null_qubit" + kPlatformExt;
 
 TEST_CASE("SharedLibraryManager loads from absolute path", "[shared_lib]") {
     REQUIRE_NOTHROW(SharedLibraryManager{kNullQubitAbs});

@@ -40,6 +40,11 @@ else()
     # Suppress -Werror on the fetched Boost targets so they build cleanly.
     set(BOOST_TARGETS boost_container boost_random boost_core
         boost_assert boost_throw_exception boost_config)
+    if(MSVC)
+        set(BOOST_QUIET_OPTIONS /w)
+    else()
+        set(BOOST_QUIET_OPTIONS -Wno-error -w)
+    endif()
 
     foreach(t_name IN LISTS BOOST_TARGETS)
         if(TARGET ${t_name})
@@ -47,10 +52,10 @@ else()
 
             if(target_type STREQUAL "INTERFACE_LIBRARY")
                 # Header-only targets: apply as INTERFACE so it reaches consumers.
-                target_compile_options(${t_name} INTERFACE -Wno-error -w)
+                target_compile_options(${t_name} INTERFACE ${BOOST_QUIET_OPTIONS})
             else()
                 # Compiled targets: PRIVATE so Boost's own sources build without -Werror.
-                target_compile_options(${t_name} PRIVATE -Wno-error -w)
+                target_compile_options(${t_name} PRIVATE ${BOOST_QUIET_OPTIONS})
             endif()
         endif()
     endforeach()

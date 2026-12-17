@@ -20,10 +20,12 @@
 #include <ctime>
 #include <memory>
 #include <ostream>
+#include <string>
 #include <string_view>
 
 #include "Driver/Timer.h"
 
+#include "DynamicLibrary.hpp"
 #include "Exception.hpp"
 #include "ExecutionContext.hpp"
 #include "MemRefUtils.hpp"
@@ -129,25 +131,24 @@ void __catalyst_inactive_callback(int64_t identifier, int64_t argc, int64_t retc
     //
     // This function cannot be tested from the runtime tests because there would be no valid python
     // function to callback...
-    void *handle = dlopen(LIBREGISTRY, RTLD_LAZY);
+    std::string err_msg;
+    void *handle = DynamicLibrary::open(LIBREGISTRY, DynamicLibrary::Lazy, err_msg);
     if (!handle) {
-        char *err_msg = dlerror();
-        RT_FAIL(err_msg);
+        RT_FAIL(err_msg.c_str());
     }
 
     void (*callbackCall)(int64_t, int64_t, int64_t, va_list);
     typedef void (*func_ptr_t)(int64_t, int64_t, int64_t, va_list);
-    callbackCall = (func_ptr_t)dlsym(handle, "callbackCall");
+    callbackCall = (func_ptr_t)DynamicLibrary::getSymbol(handle, "callbackCall", err_msg);
     if (!callbackCall) {
-        char *err_msg = dlerror();
-        RT_FAIL(err_msg);
+        RT_FAIL(err_msg.c_str());
     }
 
     va_list args;
     va_start(args, retc);
     callbackCall(identifier, argc, retc, args);
     va_end(args);
-    dlclose(handle);
+    DynamicLibrary::close(handle);
 }
 
 void __catalyst__host__rt__unrecoverable_error() {
@@ -167,7 +168,17 @@ void *__catalyst__rt__alloc_managed(size_t size) { return _mlir_memref_to_llvm_a
 void *_mlir_memref_to_llvm_aligned_alloc(size_t alignment, size_t size) {
     RT_FAIL_IF(!CTX || !CTX->getMemoryManager(),
                "Managed memory allocation requires an initialized runtime context.");
+#ifdef _WIN32
+    // The Windows C runtime has no aligned_alloc: memory from its _aligned_malloc must be released
+    // with _aligned_free, whereas managed memory is released with free(), here and after it was
+    // handed over to Python. On 64-bit Windows, malloc() returns 16-byte aligned memory.
+    constexpr size_t malloc_alignment = 16;
+    RT_FAIL_IF(alignment > malloc_alignment,
+               "Aligned allocations beyond 16 bytes are not supported on Windows.");
+    void *ptr = malloc(size);
+#else
     void *ptr = aligned_alloc(alignment, size);
+#endif
     CTX->getMemoryManager()->insert(ptr);
     return ptr;
 }

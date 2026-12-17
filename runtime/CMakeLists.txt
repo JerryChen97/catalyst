@@ -73,7 +73,17 @@ endif()
 
 if(RUNTIME_ENABLE_WARNINGS)
     set(CMAKE_COMPILE_WARNING_AS_ERROR ON)
-    add_compile_options(-Wall)
+    if(MSVC)
+        # clang-cl reads -Wall as -Weverything, like cl.exe's /Wall; /W3 is clang's -Wall.
+        add_compile_options(/W3)
+    else()
+        add_compile_options(-Wall)
+    endif()
+endif()
+
+if(WIN32)
+    # Use the C runtime functions (getenv, strncpy, ...) without the MSVC deprecation warnings.
+    add_compile_definitions(_CRT_SECURE_NO_WARNINGS)
 endif()
 
 ######################
@@ -107,8 +117,31 @@ endfunction(catalyst_runtime_install)
 # installed.
 if(APPLE)
     set(CMAKE_INSTALL_RPATH "@loader_path")
-else()
+elseif(UNIX)
     set(CMAKE_INSTALL_RPATH "$ORIGIN")
+endif()
+
+if(WIN32)
+    # Windows has no rpath: the loader looks for the dependencies of a DLL in the directory of the
+    # executable, the DLL's own directory (see runtime/include/DynamicLibrary.hpp) and the PATH.
+    # Put the DLLs and executables of the build tree in one directory, so that the libraries and the
+    # test executables find each other. Python extension modules (MODULE libraries) already go to
+    # the library output directory.
+    if(NOT CMAKE_RUNTIME_OUTPUT_DIRECTORY)
+        if(CMAKE_LIBRARY_OUTPUT_DIRECTORY)
+            set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_LIBRARY_OUTPUT_DIRECTORY})
+        else()
+            set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/lib)
+            set(CMAKE_LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/lib)
+        endif()
+    endif()
+    if(NOT CMAKE_ARCHIVE_OUTPUT_DIRECTORY)
+        set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_RUNTIME_OUTPUT_DIRECTORY})
+    endif()
+
+    # Shared libraries export all their symbols on Linux and macOS. Do the same on Windows, where
+    # this also produces the import libraries (.lib) that compiled programs link against.
+    set(CMAKE_WINDOWS_EXPORT_ALL_SYMBOLS ON)
 endif()
 
 add_subdirectory(lib)
