@@ -30,7 +30,10 @@ import site
 venv_path = os.environ.get('VIRTUAL_ENV')
 if venv_path:
     py_version = f"{sys.version_info.major}.{sys.version_info.minor}"
-    site_packages = os.path.join(venv_path, "lib", f"python{py_version}", "site-packages")
+    if sys.platform == "win32":
+        site_packages = os.path.join(venv_path, "Lib", "site-packages")
+    else:
+        site_packages = os.path.join(venv_path, "lib", f"python{py_version}", "site-packages")
 
     if os.path.exists(site_packages):
         site.addsitedir(site_packages)
