@@ -171,6 +171,10 @@ def extract_backend_info(device: qp.devices.QubitDevice) -> BackendInfo:
             device_lpath = os.path.join(device_lpath, SUPPORTED_RT_DEVICES[dname][1] + ".so")
         elif sys_platform == "Darwin":  # pragma: no cover
             device_lpath = os.path.join(device_lpath, SUPPORTED_RT_DEVICES[dname][1] + ".dylib")
+        elif sys_platform == "Windows":  # pragma: no cover
+            # DLLs built with MSVC-style toolchains have no "lib" prefix.
+            dll_name = SUPPORTED_RT_DEVICES[dname][1].removeprefix("lib") + ".dll"
+            device_lpath = os.path.join(device_lpath, dll_name)
         else:  # pragma: no cover
             raise NotImplementedError(f"Platform not supported: {sys_platform}")
     elif hasattr(device, "get_c_interface"):

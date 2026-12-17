@@ -44,9 +44,7 @@ try:
         from subprocess import check_output
 
         __revision__ = (
-            check_output(["/usr/bin/env", "git", "rev-parse", "HEAD"], cwd=dirname(__file__))
-            .decode()
-            .strip()
+            check_output(["git", "rev-parse", "HEAD"], cwd=dirname(__file__)).decode().strip()
         )
 except Exception:  # pylint: disable=broad-exception-caught  # pragma: no cover
     # Revision was not determined
@@ -60,6 +58,11 @@ if not INSTALLED:
     )
     if os.path.exists(default_bindings_path):  # pragma: no cover
         sys.path.insert(0, default_bindings_path)
+
+from catalyst.utils.runtime_environment import add_dll_directories as _add_dll_directories
+
+# On Windows, register the directories of the DLLs that compiled programs depend on.
+_add_dll_directories()
 
 # Patch certain modules to integrate our MLIR bindings with JAX. This needs to happen before any
 # part of 'mlir_quantum' is imported.

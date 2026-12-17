@@ -340,6 +340,13 @@ bool pythonRuleLowering(llvm::ArrayRef<catalyst::quantum::DecomposableOp> ops,
     }
 }
 
-extern "C" __attribute__((visibility("default"))) void *getPythonRuleLoweringFunction() {
+// Looked up by name from QPDLoader.cpp, so it must be exported from the plugin.
+#ifdef _WIN32
+#define QPD_EXPORT __declspec(dllexport)
+#else
+#define QPD_EXPORT __attribute__((visibility("default")))
+#endif
+
+extern "C" QPD_EXPORT void *getPythonRuleLoweringFunction() {
     return reinterpret_cast<void *>(pythonRuleLowering);
 }

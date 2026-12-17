@@ -6,7 +6,9 @@ requires = [
   "numpy>2.0.0",
   "pybind11>=2.12.0",
   "setuptools<=83, >=62",
-  "wheel"
+  "wheel",
+  # On Windows, the frontend's CMake configuration links the LAPACK custom calls against OpenBLAS.
+  "scipy-openblas32>=0.3.26,<0.3.33; sys_platform == 'win32'"
 ]
 build-backend = "setuptools.build_meta"
 

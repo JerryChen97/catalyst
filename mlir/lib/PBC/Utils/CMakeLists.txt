@@ -28,9 +28,16 @@ add_library(PBCUtils STATIC
 
 # features required by Stim
 target_compile_features(PBCUtils PRIVATE cxx_std_20)
-target_compile_options(PBCUtils PRIVATE
-    -frtti           # Enable RTTI
-    -fexceptions     # Enable exceptions
-)
+if(MSVC)
+    target_compile_options(PBCUtils PRIVATE
+        /GR              # Enable RTTI
+        /EHsc            # Enable exceptions
+    )
+else()
+    target_compile_options(PBCUtils PRIVATE
+        -frtti           # Enable RTTI
+        -fexceptions     # Enable exceptions
+    )
+endif()
 
 target_link_libraries(PBCUtils PRIVATE libstim ExternalStablehloLib MLIRSCFDialect)

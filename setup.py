@@ -37,9 +37,7 @@ try:
     from subprocess import check_output
 
     REVISION = (
-        check_output(["/usr/bin/env", "git", "rev-parse", "HEAD"], cwd=os.path.dirname(__file__))
-        .decode()
-        .strip()
+        check_output(["git", "rev-parse", "HEAD"], cwd=os.path.dirname(__file__)).decode().strip()
     )
 except Exception:  # pylint: disable=broad-exception-caught  # pragma: no cover
     REVISION = None
@@ -111,6 +109,7 @@ classifiers = [
     "Development Status :: 3 - Alpha",
     "Operating System :: POSIX",
     "Operating System :: POSIX :: Linux",
+    "Operating System :: Microsoft :: Windows",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
@@ -243,6 +242,14 @@ class CustomBuildExtLinux(UnifiedBuildExt):
     """
 
 
+class CustomBuildExtWindows(UnifiedBuildExt):
+    """Custom build extension class for Windows platforms
+
+    On Windows, the CMake configuration of the frontend also builds the LAPACK custom calls, as a
+    plain DLL (custom_calls.dll) with its import library, next to the wrapper module.
+    """
+
+
 class CustomBuildExtMacos(UnifiedBuildExt):
     """Custom build extension class for macOS platforms
 
@@ -308,6 +315,11 @@ elif system_platform == "Darwin":
     )
     cmdclass = {"build_ext": CustomBuildExtMacos}
 
+elif system_platform == "Windows":
+    # Built by the CMake configuration of the wrapper module (frontend/catalyst/utils).
+    custom_calls_extension = None
+    cmdclass = {"build_ext": CustomBuildExtWindows}
+
 
 project_root_dir = os.path.abspath(os.path.dirname(__file__))
 frontend_dir = os.path.join(project_root_dir, "frontend")
@@ -316,6 +328,7 @@ ext_modules = [
     custom_calls_extension,
     CMakeExtension("catalyst.utils.wrapper", sourcedir=frontend_dir),
 ]
+ext_modules = [ext for ext in ext_modules if ext is not None]
 
 options = {"bdist_wheel": {"py_limited_api": "cp312"}} if sys.hexversion >= 0x030C0000 else {}
 # For any compiler packages seeking to be registered in PennyLane, it is imperative that they

@@ -58,4 +58,10 @@ def main():
             f"Could not locate the `catalyst` executable at {binary}. "
             "Please verify your installation or report the issue on GitHub."
         )
+    if sys.platform == "win32":  # pragma: no cover
+        # Windows has no exec: os.execv starts a new process and exits this one at once, which
+        # loses the exit status and detaches the output from the caller. Wait for it instead.
+        import subprocess  # pylint: disable=import-outside-toplevel
+
+        sys.exit(subprocess.call([binary, *sys.argv[1:]]))
     os.execv(binary, [binary, *sys.argv[1:]])

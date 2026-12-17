@@ -114,7 +114,13 @@ class WorkspaceManager:
             # TODO: Once Python 3.12 becomes the least supported version of python, consider
             # setting the fields: delete and delete_on_close.
             # This can likely avoid having all the code below.
-            return TemporaryDirectorySilent(dir=path.resolve(), prefix=name.name)
+            # On Windows, a loaded DLL cannot be deleted. A compiled program can still be loaded
+            # when its workspace is cleaned up, at exit for instance, so leave it to the system.
+            return TemporaryDirectorySilent(
+                dir=path.resolve(),
+                prefix=name.name,
+                ignore_cleanup_errors=sys.platform == "win32",
+            )
 
         count = 1
         curr_preferred_abspath = path / name

@@ -17,6 +17,7 @@
 import contextlib
 import ctypes
 import logging
+import sys
 from dataclasses import dataclass
 from typing import Tuple
 
@@ -38,6 +39,7 @@ from catalyst.utils import wrapper
 from catalyst.utils.c_template import get_template, mlir_type_to_numpy_type
 from catalyst.utils.filesystem import Directory
 from catalyst.utils.jnp_to_memref import get_ranked_memref_descriptor
+from catalyst.utils.runtime_environment import add_dll_directories
 
 logger = logging.getLogger(__name__)
 logger.addHandler(logging.NullHandler())
@@ -85,6 +87,8 @@ class SharedObjectManager:
 
     def open(self):
         """Open the sharead object and load symbols."""
+        # On Windows, the DLLs that the program depends on are found in the DLL directories.
+        add_dll_directories()
         self.shared_object = ctypes.CDLL(self.shared_object_file)
         self.function, self.setup, self.teardown, self.mem_transfer = self.load_symbols()
 
@@ -94,10 +98,15 @@ class SharedObjectManager:
         self.setup = None
         self.teardown = None
         self.mem_transfer = None
-        dlclose = ctypes.CDLL(None).dlclose
-        dlclose.argtypes = [ctypes.c_void_p]
         # pylint: disable=protected-access
-        dlclose(self.shared_object._handle)
+        if sys.platform == "win32":  # pragma: no cover
+            import _ctypes  # pylint: disable=import-outside-toplevel
+
+            _ctypes.FreeLibrary(self.shared_object._handle)
+        else:
+            dlclose = ctypes.CDLL(None).dlclose
+            dlclose.argtypes = [ctypes.c_void_p]
+            dlclose(self.shared_object._handle)
 
     def load_symbols(self):
         """Load symbols necessary for for execution of the compiled function.

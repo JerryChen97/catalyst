@@ -15,7 +15,9 @@
 #include <memory>
 
 #include "llvm/ADT/STLForwardCompat.h"
+#include "llvm/IR/GlobalValue.h" // llvm::GlobalValue
 #include "llvm/IR/LLVMContext.h" // llvm::LLVMContext
+#include "llvm/IR/Module.h"      // llvm::Module
 #include "llvm/MC/TargetRegistry.h"
 #include "llvm/Support/InitLLVM.h"
 #include "llvm/Support/LogicalResult.h" // llvm::LogicalResult
@@ -59,6 +61,25 @@
 
 using namespace catalyst;
 using namespace catalyst::driver;
+
+namespace {
+
+/// Mark the functions that a module defines, and that other modules can see, as exported.
+///
+/// Shared libraries export their external symbols on Linux and macOS, whereas a Windows DLL only
+/// exports the symbols marked dllexport. The frontend looks the entry points of a compiled program
+/// up by name in the DLL that is linked from the object file emitted here (setup, teardown,
+/// _catalyst_pyface_*, ...), so export every externally visible function definition.
+void exportFunctionDefinitions(llvm::Module &module) {
+    for (llvm::Function &function : module) {
+        if (!function.isDeclaration() && function.hasExternalLinkage() &&
+            function.hasDefaultVisibility()) {
+            function.setDLLStorageClass(llvm::GlobalValue::DLLExportStorageClass);
+        }
+    }
+}
+
+} // namespace
 
 llvm::LogicalResult QuantumDriverMain(const CompilerOptions &options, CompilerOutput &output,
                                       mlir::DialectRegistry &registry) {
@@ -260,6 +281,10 @@ llvm::LogicalResult QuantumDriverMain(const CompilerOptions &options, CompilerOu
     }
 
     if (runLLC) {
+        if (targetMachine->getTargetTriple().isOSWindows()) {
+            exportFunctionDefinitions(*llvmModule);
+        }
+
         mlir::TimingScope outputTiming = timing.nest("compileObject");
         if (failed(timer::timer(catalyst::driver::compileObjectFile, "compileObjFile",
                                 /* add_endl */ true, options, llvmModule, targetMachine.get(),

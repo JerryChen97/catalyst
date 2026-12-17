@@ -21,6 +21,8 @@ import sys
 import sysconfig
 from pathlib import Path
 
+IS_WINDOWS = sys.platform == "win32"
+
 package_root = os.path.join(os.path.dirname(__file__), "..")
 
 
@@ -70,13 +72,39 @@ def get_precompiled_manifest_path(bytecode_path: str | Path) -> Path:
     return Path(bytecode_path).with_suffix(".json")
 
 
+def _get_python_dll_path() -> str:  # pragma: no cover
+    """Return the path to the Python DLL of this interpreter on Windows, such as
+    ``C:\\Python312\\python312.dll``, or an empty string if failed to find."""
+    # pylint: disable=import-outside-toplevel
+    import ctypes
+
+    dll_handle = getattr(sys, "dllhandle", None)
+    if dll_handle:
+        buffer = ctypes.create_unicode_buffer(32768)
+        get_module_file_name = ctypes.windll.kernel32.GetModuleFileNameW
+        get_module_file_name.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_uint32]
+        get_module_file_name.restype = ctypes.c_uint32
+        if get_module_file_name(dll_handle, buffer, len(buffer)):
+            return buffer.value
+
+    dll_name = f"python{sys.version_info.major}{sys.version_info.minor}.dll"
+    for directory in (sys.base_prefix, os.path.dirname(sys.executable)):
+        candidate = os.path.join(directory, dll_name)
+        if os.path.exists(candidate):
+            return candidate
+    return ""
+
+
 def get_libpython_path() -> str:  # pragma: no cover
     """Return the path to the python *shared* library, or empty string if failed to find.
 
     The QPD plugin uses dlopen by the standalone ``catalyst`` compiler process, which does
     not embed Python, so it needs ``libpython`` loaded with ``RTLD_GLOBAL`` to resolve CPython
-    symbols. Therefore, this path needs to return a shared object.
+    symbols. Therefore, this path needs to return a shared object (a DLL on Windows).
     """
+    if IS_WINDOWS:
+        return _get_python_dll_path()
+
     ldlibrary = sysconfig.get_config_var("LDLIBRARY")
     framework_prefix = sysconfig.get_config_var("PYTHONFRAMEWORKPREFIX")
 
@@ -144,7 +172,7 @@ def get_include_path():
 
 def get_cli_path() -> str:
     """Method to obtain the Catalyst CLI path whether installed or locally built."""
-    catalyst_cli = "catalyst"
+    catalyst_cli = "catalyst.exe" if IS_WINDOWS else "catalyst"
 
     if INSTALLED:  # pragma: nocover
         return os.path.join(package_root, "bin", catalyst_cli)
@@ -152,3 +180,35 @@ def get_cli_path() -> str:
     return os.path.join(
         os.getenv("CATALYST_BIN_DIR", DEFAULT_BIN_PATHS.get("cli", "")), catalyst_cli
     )
+
+
+_dll_directories = {}
+
+
+def add_dll_directories() -> None:  # pragma: no cover
+    """Make the shared libraries of Catalyst and its dependencies loadable on Windows.
+
+    Windows has no rpath: when a compiled program is loaded, the DLLs it depends on (the Catalyst
+    runtime, MLIR's runner utilities, the LAPACK custom calls and OpenBLAS) are looked up in the
+    directories registered with ``os.add_dll_directory``. Does nothing on other platforms, and is
+    safe to call more than once.
+    """
+    if not IS_WINDOWS:
+        return
+
+    directories = [
+        get_lib_path("runtime", "RUNTIME_LIB_DIR"),
+        get_lib_path("llvm", "MLIR_LIB_DIR"),
+        os.path.join(package_root, "utils"),  # the LAPACK custom calls
+    ]
+
+    openblas_spec = importlib.util.find_spec("scipy_openblas32")
+    if openblas_spec is not None and openblas_spec.origin is not None:
+        directories.append(os.path.join(os.path.dirname(openblas_spec.origin), "lib"))
+
+    for directory in directories:
+        directory = os.path.abspath(directory)
+        if directory in _dll_directories or not os.path.isdir(directory):
+            continue
+        # Keep the handles: closing one removes its directory again.
+        _dll_directories[directory] = os.add_dll_directory(directory)

@@ -15,7 +15,6 @@
 #include "Quantum/Transforms/QPDLoader.h"
 
 #include <atomic>
-#include <dlfcn.h>
 #include <string>
 
 #include "llvm/ADT/SmallString.h"
@@ -38,13 +37,17 @@ namespace {
 // the symbol lookup cost.
 std::atomic<bool> resolutionAttempted{false};
 
+#ifdef _WIN32
+static const std::string pluginName = "QuantumPythonDecompositions.dll";
+#else
 static const std::string pluginName = "libQuantumPythonDecompositions.so";
+#endif
 
 // Resolve the plugin path. Search order:
 // 1. $CATALYST_QPD (explicit override).
 // 2. function parameter
-// 3. <exe_dir>/../lib/libQuantumPythonDecompositions.so (build & install)
-// 4. <exe_dir>/libQuantumPythonDecompositions.so (alongside)
+// 3. <exe_dir>/../lib/<pluginName> (build & install)
+// 4. <exe_dir>/<pluginName> (alongside)
 std::string resolvePluginPath(std::string libQPDPath) {
     if (auto override_ = llvm::sys::Process::GetEnv("CATALYST_QPD")) {
         return *override_;
@@ -92,18 +95,38 @@ std::string resolvePluginPath(std::string libQPDPath) {
     return {};
 }
 
-// Ensure libpython is loaded into the process before the plugin .so is opened.
+// Ensure libpython is loaded into the process before the plugin is opened. Libraries are loaded
+// with llvm::sys::DynamicLibrary, which uses dlopen(RTLD_LAZY | RTLD_GLOBAL) on Linux and macOS,
+// and LoadLibraryW on Windows.
 bool tryLoadLibpython(llvm::StringRef where) {
     if (where.empty()) {
         return false;
     }
 
-    auto h = ::dlopen(where.str().c_str(), RTLD_GLOBAL | RTLD_LAZY);
-    if (!h) {
-        llvm::errs() << "[QPD-loader] libpython dlopen failed: " << ::dlerror() << "\n";
+    std::string error;
+    auto library = llvm::sys::DynamicLibrary::getPermanentLibrary(where.str().c_str(), &error);
+    if (!library.isValid()) {
+        llvm::errs() << "[QPD-loader] libpython could not be loaded: " << error << "\n";
         return false;
     }
     LDBG() << "[QPD-loader] libpython loaded from: " << where << "\n";
+
+#ifdef _WIN32
+    // The plugin is built against the stable ABI of Python, so on Windows it imports python3.dll,
+    // which forwards to the versioned DLL (python3XY.dll) loaded above. The Python installation is
+    // not on the DLL search path of the `catalyst` process, but the loader reuses a DLL of the same
+    // name that is already loaded, so load python3.dll from the same directory now.
+    llvm::SmallString<256> stableAbiLibrary(where);
+    llvm::sys::path::remove_filename(stableAbiLibrary);
+    llvm::sys::path::append(stableAbiLibrary, "python3.dll");
+    if (llvm::sys::fs::exists(stableAbiLibrary)) {
+        auto stableAbi =
+            llvm::sys::DynamicLibrary::getPermanentLibrary(stableAbiLibrary.c_str(), &error);
+        if (!stableAbi.isValid()) {
+            llvm::errs() << "[QPD-loader] python3.dll could not be loaded: " << error << "\n";
+        }
+    }
+#endif
     return true;
 }
 
@@ -139,20 +162,21 @@ PythonRuleLoweringFn loadAndResolve(std::string libQPDPath, std::string libpytho
 
     ensureLibpythonLoaded(libpythonPath);
 
-    // Open with RTLD_GLOBAL so nanobind's internals map to Python's runtime
+    // Open with RTLD_GLOBAL (on Linux and macOS) so nanobind's internals map to Python's runtime
     // memory space
-    void *libHandle = ::dlopen(path.c_str(), RTLD_GLOBAL | RTLD_LAZY);
-    if (!libHandle) {
-        llvm::errs() << "[QPD-loader] dlopen('" << path << "') failed: " << ::dlerror() << "\n";
+    std::string error;
+    auto library = llvm::sys::DynamicLibrary::getPermanentLibrary(path.c_str(), &error);
+    if (!library.isValid()) {
+        llvm::errs() << "[QPD-loader] loading '" << path << "' failed: " << error << "\n";
         return nullptr;
     }
 
     // use a c-safe function for getting the lowering function to allow cpp types in the python
     // caller
     auto *getLoweringFunction =
-        reinterpret_cast<void *(*)()>(::dlsym(libHandle, "getPythonRuleLoweringFunction"));
+        reinterpret_cast<void *(*)()>(library.getAddressOfSymbol("getPythonRuleLoweringFunction"));
     if (!getLoweringFunction) {
-        llvm::errs() << "[QPD-loader] dlopen succeeded but symbol "
+        llvm::errs() << "[QPD-loader] loading succeeded but symbol "
                         "'getPythonRuleLoweringFunction' not found in '"
                      << path << "'\n";
         return nullptr;
@@ -161,7 +185,7 @@ PythonRuleLoweringFn loadAndResolve(std::string libQPDPath, std::string libpytho
     // resolve the proper python-decomposition lowering function via the getter
     auto *sym = reinterpret_cast<PythonRuleLoweringFn>(getLoweringFunction());
     if (!sym) {
-        llvm::errs() << "[QPD-loader] dlopen succeeded but symbol "
+        llvm::errs() << "[QPD-loader] loading succeeded but symbol "
                         "'pythonRuleLoweringFunction' not found in '"
                      << path << "'\n";
     }

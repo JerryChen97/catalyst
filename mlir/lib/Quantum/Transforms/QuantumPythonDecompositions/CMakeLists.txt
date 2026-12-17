@@ -33,9 +33,12 @@ nanobind_add_module(QuantumPythonDecompositions
 
 target_link_libraries(QuantumPythonDecompositions PRIVATE)
 
+# The plugin is loaded into the `catalyst` process after libpython (see QPDLoader.cpp), which
+# provides the Python symbols. Windows DLLs cannot leave symbols undefined: there, nanobind links
+# the plugin against the Python import library instead.
 if (APPLE)
     target_link_options(QuantumPythonDecompositions PRIVATE "LINKER:-undefined,dynamic_lookup")
-else()
+elseif (NOT WIN32)
     target_link_options(QuantumPythonDecompositions PRIVATE "LINKER:--allow-shlib-undefined")
 endif()
 
@@ -43,10 +46,17 @@ target_include_directories(QuantumPythonDecompositions PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}
 )
 
-# Use a constant suffix to simplify locating the library
+# Use a constant file name to simplify locating the library (see QPDLoader.cpp)
+if (WIN32)
+    set(QPD_PREFIX "")
+    set(QPD_SUFFIX ".dll")
+else()
+    set(QPD_PREFIX "lib")
+    set(QPD_SUFFIX ".so")
+endif()
 set_target_properties(QuantumPythonDecompositions PROPERTIES
-    PREFIX "lib"
-    SUFFIX ".so"
+    PREFIX "${QPD_PREFIX}"
+    SUFFIX "${QPD_SUFFIX}"
     POSITION_INDEPENDENT_CODE ON
     LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib"
 )

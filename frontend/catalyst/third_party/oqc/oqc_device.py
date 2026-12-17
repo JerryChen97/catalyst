@@ -45,8 +45,12 @@ class OQCDevice(Device):
         the location to the shared object with the C/C++ device implementation.
         """
 
-        system_extension = ".dylib" if platform.system() == "Darwin" else ".so"
-        lib_path = get_lib_path("oqc_runtime", "OQC_LIB_DIR") + "/librtd_oqc" + system_extension
+        system = platform.system()
+        if system == "Windows":  # pragma: no cover
+            library_name = "rtd_oqc.dll"
+        else:
+            library_name = "librtd_oqc" + (".dylib" if system == "Darwin" else ".so")
+        lib_path = get_lib_path("oqc_runtime", "OQC_LIB_DIR") + "/" + library_name
         return "oqc", lib_path
 
     def __init__(self, wires, backend, **kwargs):

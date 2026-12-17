@@ -22,7 +22,12 @@ endif()
 
 if(CATALYST_ENABLE_WARNINGS)
     set(CMAKE_COMPILE_WARNING_AS_ERROR ON)
-    add_compile_options(-Wall)
+    if(MSVC)
+        # clang-cl reads -Wall as -Weverything, like cl.exe's /Wall; /W3 is clang's -Wall.
+        add_compile_options(/W3)
+    else()
+        add_compile_options(-Wall)
+    endif()
 endif()
 
 #########################
@@ -72,7 +77,7 @@ set(STABLEHLO_LIBS
 foreach(STABLEHLO_LIB IN LISTS STABLEHLO_LIBS)
     add_library(${STABLEHLO_LIB} STATIC IMPORTED GLOBAL)
     set_property(TARGET ${STABLEHLO_LIB} PROPERTY
-        IMPORTED_LOCATION "${STABLEHLO_BUILD_DIR}/lib/lib${STABLEHLO_LIB}.a"
+        IMPORTED_LOCATION "${STABLEHLO_BUILD_DIR}/lib/${CMAKE_STATIC_LIBRARY_PREFIX}${STABLEHLO_LIB}${CMAKE_STATIC_LIBRARY_SUFFIX}"
     )
 endforeach()
 
@@ -101,6 +106,16 @@ include(TableGen)
 include(AddLLVM)
 include(AddMLIR)
 include(HandleLLVMOptions)
+
+if(MSVC)
+  # HandleLLVMOptions removes the exception and RTTI flags (/EHsc, /GR) from CMAKE_CXX_FLAGS, so that
+  # every LLVM-style target (add_mlir_library, add_mlir_tool, ...) chooses its own, by default
+  # /EHs-c- /GR- like LLVM. The plain CMake targets of this project and its fetched dependencies
+  # (the decomposition solver, Stim, fmt, the nanobind modules, ...) rely on the compiler defaults,
+  # with exceptions and RTTI, as they get with GCC and Clang. Restore those defaults for them; the
+  # per-target flags of LLVM-style targets come later on the command line and take precedence.
+  string(APPEND CMAKE_CXX_FLAGS " /EHsc /GR")
+endif()
 
 # LLVM's CMake options generate linker warnings on macOS when building modules (e.g. the Python
 # bindings). We need to filter out those linker flags for now. TODO: remove once we update past

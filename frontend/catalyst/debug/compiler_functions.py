@@ -237,6 +237,9 @@ def compile_executable(fn, *args):
 
     """
 
+    if platform.system() == "Windows":  # pragma: no cover
+        raise NotImplementedError("compile_executable is not supported on Windows yet.")
+
     # if fn is not compiled, compile it first.
     if not fn.compiled_function:
         fn.jit_compile(args)
