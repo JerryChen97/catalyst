@@ -1,0 +1,58 @@
+name: Windows runner probe
+permissions:
+  contents: read
+on:
+  push:
+    branches: [ windows-native-probe ]
+jobs:
+  probe:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Disk, CPU, memory
+        shell: pwsh
+        run: |
+          Get-PSDrive -PSProvider FileSystem | Format-Table -AutoSize
+          Get-CimInstance Win32_Processor | Select-Object Name, NumberOfCores, NumberOfLogicalProcessors | Format-List
+          Get-CimInstance Win32_ComputerSystem | Select-Object TotalPhysicalMemory | Format-List
+          Write-Host "workspace: $env:GITHUB_WORKSPACE  temp: $env:TEMP  runner.temp: ${{ runner.temp }}"
+          git config --show-origin --get-all core.autocrlf
+          git config --show-origin --get-all core.longpaths
+          git config --show-origin --get-all core.symlinks
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - name: Toolchain versions
+        shell: pwsh
+        run: |
+          Get-Command clang-cl, lld-link, cl, link, cmake, ninja, python, tar, zstd -ErrorAction SilentlyContinue | Format-Table Name, Source -AutoSize
+          clang-cl --version
+          lld-link --version
+          cmake --version
+          ninja --version
+          python --version
+          tar --version
+          & "C:\Program Files\Git\usr\bin\tar.exe" --version
+          Write-Host "VCToolsVersion=$env:VCToolsVersion  WindowsSDKVersion=$env:WindowsSDKVersion"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Python packages Catalyst depends on
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install "jax==0.7.1" "jaxlib==0.7.1" "scipy-openblas32>=0.3.26,<0.3.33" numpy "nanobind<2.13" scipy
+          python -c "import jax, jaxlib; print(jax.__version__, jaxlib.__version__); import jax.numpy as jnp; print(jnp.sin(1.0))"
+          python -c "import scipy_openblas32, os; d=os.path.dirname(scipy_openblas32.__file__); print(d); [print(os.path.join(r, f)) for r, _, fs in os.walk(d) for f in fs]"
+          python -c "import sysconfig, sys; print(sys.base_prefix); print(sysconfig.get_config_var('LIBDIR')); print(sysconfig.get_config_var('EXT_SUFFIX')); print(sysconfig.get_paths())"
+          Get-ChildItem (python -c "import sys; print(sys.base_prefix)") -Filter "python*.dll"
+          Get-ChildItem (python -c "import sys, os; print(os.path.join(sys.base_prefix, 'libs'))")
+      - name: Lightning Windows wheel contents
+        shell: pwsh
+        run: |
+          python -m pip download --no-deps --only-binary=:all: --extra-index-url https://test.pypi.org/simple "pennylane-lightning==0.46.0-dev53" -d lq 2>&1 | Select-Object -Last 3
+          Get-ChildItem lq
+          python -c "import zipfile, glob; [print(n) for w in glob.glob('lq/*.whl') for n in zipfile.ZipFile(w).namelist() if not n.endswith('.py')]"
