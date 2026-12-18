@@ -64,6 +64,12 @@ from catalyst.utils.runtime_environment import add_dll_directories as _add_dll_d
 # On Windows, register the directories of the DLLs that compiled programs depend on.
 _add_dll_directories()
 
+if sys.platform == "win32":  # pragma: no cover
+    # jaxlib's MLIR extensions need jax_common.dll from the jaxlib package, which Windows only
+    # finds once jaxlib's main extension has loaded it (Linux and macOS find it through rpath).
+    # Load it before the MLIR bindings, which 'import jax' would otherwise do first.
+    import jaxlib._jax  # pylint: disable=unused-import,import-outside-toplevel
+
 # Patch certain modules to integrate our MLIR bindings with JAX. This needs to happen before any
 # part of 'mlir_quantum' is imported.
 # Note that '__import__' does not return the specific submodule, only the parent package.

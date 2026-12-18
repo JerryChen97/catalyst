@@ -17,6 +17,7 @@
 import contextlib
 import ctypes
 import logging
+import os
 import sys
 from dataclasses import dataclass
 from typing import Tuple
@@ -39,7 +40,7 @@ from catalyst.utils import wrapper
 from catalyst.utils.c_template import get_template, mlir_type_to_numpy_type
 from catalyst.utils.filesystem import Directory
 from catalyst.utils.jnp_to_memref import get_ranked_memref_descriptor
-from catalyst.utils.runtime_environment import add_dll_directories
+from catalyst.utils.runtime_environment import add_dll_directories, get_lib_path
 
 logger = logging.getLogger(__name__)
 logger.addHandler(logging.NullHandler())
@@ -133,9 +134,20 @@ class SharedObjectManager:
         # Not needed, computed from the arguments.
         # function.argyptes
 
-        mem_transfer = self.shared_object["_mlir_memory_transfer"]
+        mem_transfer = self._runtime_symbol("_mlir_memory_transfer")
 
         return function, setup, teardown, mem_transfer
+
+    def _runtime_symbol(self, name):
+        """Look up a symbol of the runtime that the program links, such as its memory transfer
+        function. dlsym also searches the dependencies of the program; GetProcAddress, on Windows,
+        only searches the program itself, so there look in the runtime library, which the program
+        has already loaded."""
+        if sys.platform == "win32":  # pragma: no cover
+            # Loading a DLL that the process has already loaded returns the same module.
+            runtime_dir = get_lib_path("runtime", "RUNTIME_LIB_DIR")
+            return ctypes.CDLL(os.path.join(runtime_dir, "rt_capi.dll"))[name]
+        return self.shared_object[name]
 
     def __enter__(self):
         _run_setup(
