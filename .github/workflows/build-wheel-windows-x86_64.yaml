@@ -174,9 +174,10 @@ jobs:
         if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
         # Catalyst needs the LLVM and MLIR libraries, MLIRTestDialect (linked by catalyst-cli), the
-        # MLIR runner libraries that compiled programs load, and the tools of the build and tests.
+        # MLIR runner libraries that compiled programs load, the MLIR Python sources and modules
+        # that Catalyst's Python package copies, and the tools of the build and tests.
         cmake --build $env:BUILD_ROOT\llvm --target `
-              llvm-libraries mlir-libraries MLIRTestDialect `
+              llvm-libraries mlir-libraries MLIRTestDialect MLIRPythonModules `
               mlir_c_runner_utils mlir_async_runtime mlir_float16_utils `
               mlir-opt mlir-tblgen llvm-tblgen llvm-config FileCheck not count
         if ($LASTEXITCODE) { exit $LASTEXITCODE }
@@ -333,6 +334,9 @@ jobs:
       run: |
         # Enzyme sets GCC-style flags unless it is configured with presets. Use the flags of LLVM's
         # own libraries instead: no RTTI and no exceptions, like the LLVM build it extends.
+        # LLVM has no plugin support on Windows, and Enzyme refuses to configure without either
+        # its plugin or its shared library: enable the shared library target, but only build the
+        # static library that Catalyst links.
         cmake -G Ninja -S mlir/Enzyme/enzyme -B $env:BUILD_ROOT\enzyme `
               -DCMAKE_BUILD_TYPE=Release `
               -DCMAKE_C_COMPILER=clang-cl `
@@ -341,11 +345,12 @@ jobs:
               -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreadedDLL `
               -DLLVM_DIR="$env:BUILD_ROOT/llvm/lib/cmake/llvm" `
               -DENZYME_STATIC_LIB=ON `
+              -DENZYME_EXTERNAL_SHARED_LIB=ON `
               -DENZYME_CONFIGURED_WITH_PRESETS=ON `
               -DENZYME_ENABLE_PLUGINS=OFF `
               -DENZYME_CLANG=OFF `
               -DENZYME_BC_LOADER=OFF `
-              -DCMAKE_CXX_FLAGS="/DWIN32 /D_WINDOWS /GR- /EHs-c- -D_HAS_EXCEPTIONS=0" `
+              -DCMAKE_CXX_FLAGS="/DWIN32 /D_WINDOWS /GR- /EHs-c- -D_HAS_EXCEPTIONS=0 -D_ALLOW_KEYWORD_MACROS" `
               -DCMAKE_POLICY_DEFAULT_CMP0116=NEW
         if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
@@ -503,8 +508,15 @@ jobs:
               -DLLVM_ENABLE_LLD=OFF
         if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
+        # The frontend uses jaxlib's MLIR Python extensions and only needs the Python sources of
+        # the mlir_quantum package (QuantumPythonModules.sources.*), not its C extensions, which
+        # cannot link on Windows without the MLIR C API library they leave unresolved on Linux.
+        # The Python decomposition plugin is not built on Windows yet (see QPDLoader.cpp).
+        $python_sources = ninja -C $env:BUILD_ROOT\quantum -t targets all | ForEach-Object {
+          if ($_ -match '^(QuantumPythonModules\.sources\.[^:]+):') { $matches[1] }
+        }
         cmake --build $env:BUILD_ROOT\quantum --target `
-              catalyst-cli QuantumPythonModules default_pipelines QuantumPythonDecompositions
+              catalyst-cli default_pipelines @python_sources
         if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
     - name: Build wheel
