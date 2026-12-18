@@ -12,18 +12,16 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-import platform
 from copy import deepcopy
 
 import numpy as np
 import pennylane2 as qp
 import pytest
 from jax import numpy as jnp
-from utils import CONFIG_CUSTOM_DEVICE
+from utils import CONFIG_CUSTOM_DEVICE, get_null_qubit_lib_path
 
 from catalyst import CompileError, qjit
 from catalyst.device import get_device_capabilities
-from catalyst.utils.runtime_environment import get_lib_path
 
 # pylint: disable=too-many-lines
 
@@ -1092,10 +1090,7 @@ class CustomDevice(qp.devices.Device):
         """Returns a tuple consisting of the device name, and
         the location to the shared object with the C/C++ device implementation.
         """
-        system_extension = ".dylib" if platform.system() == "Darwin" else ".so"
-        lib_path = (
-            get_lib_path("runtime", "RUNTIME_LIB_DIR") + "/librtd_null_qubit" + system_extension
-        )
+        lib_path = get_null_qubit_lib_path()
         return "NullQubit", lib_path
 
     def execute(self, circuits, execution_config):

@@ -17,8 +17,9 @@ remote ``catalyst-executor`` argv assembler. Subprocess is mocked throughout; th
 not open real SSH connections."""
 
 import subprocess
+import sys
 import tempfile
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -54,7 +55,8 @@ class TestSSHCtlOpts:
 
     def test_shape(self):
         """``ctl_opts`` emits ``-o`` pairs for ``ControlMaster``, ``ControlPath``, ``ControlPersist``."""
-        opts = SSHArgv._ctl_flags(Path("/tmp/cm"))
+        # A POSIX path, so that the expected flag reads the same on every platform.
+        opts = SSHArgv._ctl_flags(PurePosixPath("/tmp/cm"))
         assert opts[0] == "-o"
         assert opts[1] == "ControlMaster=auto"
         assert opts[2] == "-o"
@@ -70,6 +72,7 @@ class TestSSHCtlOpts:
 class TestSSHCtlDir:
     """The per-user control-socket directory :meth:`SSHArgv._private_dir`."""
 
+    @pytest.mark.skipif(sys.platform == "win32", reason="Windows has no POSIX permission bits")
     def test_is_created_and_private(self, tmp_path):
         """Created if absent, and closed to group and other.
 

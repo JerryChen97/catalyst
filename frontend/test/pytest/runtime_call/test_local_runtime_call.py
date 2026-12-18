@@ -34,6 +34,10 @@ from catalyst.utils.exceptions import CompileError
 @pytest.fixture(scope="module")
 def native(tmp_path_factory):
     """``native.cpp``, built into a shared library."""
+    if platform.system() == "Windows":
+        # The tests name C++ functions by their Itanium ABI symbols (``_ZN4demo3addEii``), and
+        # linking a DLL on Windows takes an import library that this build does not make.
+        pytest.skip("native.cpp is built the Linux and macOS way")
     if shutil.which("c++") is None:
         pytest.skip("no C++ compiler")
     suffix = ".dylib" if platform.system() == "Darwin" else ".so"

@@ -68,6 +68,13 @@ from catalyst.utils.runtime_environment import get_lib_path
 if hasattr(qp, "backline"):
     from pennylane2.backline import Transport
 
+# These tests expect Linux and macOS library names (``librtd_null_qubit.so``) or POSIX paths, and
+# Catalyst's transport libraries, which the Windows build does not include.
+posix_libraries = pytest.mark.skipif(
+    platform.system() == "Windows",
+    reason="expects Linux and macOS library names or POSIX paths",
+)
+
 
 @pytest.fixture(autouse=True)
 def _net_transport():
@@ -349,6 +356,7 @@ def test_a_per_message_function_on_an_rdma_gpu_is_rejected():
         serialize_backline(dev.placement)
 
 
+@posix_libraries
 def test_in_process_coprocessor_fn_lib_is_loaded(monkeypatch):
     """An in-process coprocessor's CoprocessorFn library is loaded, so its symbol can resolve.
 
@@ -433,6 +441,7 @@ def test_the_installed_search_ends_with_catalysts_runtime_library_directory():
     assert _installed_builtin_fn_lib_dirs()[-1] == runtime
 
 
+@posix_libraries
 def test_an_in_process_coprocessor_fn_library_is_loaded():
     """launch_executors loads the library an in-process coprocessor's function names."""
     libc = ctypes.util.find_library("c")
@@ -444,6 +453,7 @@ def test_an_in_process_coprocessor_fn_library_is_loaded():
     launch_executors(dev.placement)
 
 
+@posix_libraries
 def test_a_missing_builtin_coprocessor_fn_library_fails_to_compile(tmp_path):
     """Compiling fails, naming the library and the directories searched, when it is not built."""
     fn = qp.CoprocessorFunction("catalyst_onnx_coprocessor")
@@ -1506,6 +1516,7 @@ class TestBackendResolution:
         with pytest.raises(ValueError, match="transport='memcpy', hardware='fpga'"):
             _resolve_backend("memcpy", "fpga")
 
+    @posix_libraries
     def test_nested_cmake_backend_is_found(self, fake_lib_dir):
         """A bare CMake build nests RDMA backends below the transport directory."""
         fake_lib_dir(
@@ -1519,6 +1530,7 @@ class TestBackendResolution:
             "transport/rdma/cpu_verbs/libcatalyst_transport_cpu_verbs_coprocessor.so"
         )
 
+    @posix_libraries
     def test_memcpy_backends_share_transport_directory(self, fake_lib_dir):
         """CPU and GPU memcpy libraries are emitted from the same CMake directory."""
         fake_lib_dir(
@@ -1587,6 +1599,7 @@ class TestBackendResolution:
         monkeypatch.setenv("CATALYST_TRANSPORT_PATH", str(outside))
         assert _resolve_backend_lib("rdma", "cpu", "controller", False) == str(pinned)
 
+    @posix_libraries
     def test_missing_backend_names_every_directory_searched(self, fake_lib_dir, monkeypatch):
         """The error is actionable: what was looked for, where, and how to fix it."""
         fake_lib_dir("rdma/cpu_verbs/libcatalyst_transport_cpu_verbs_coprocessor.so")
@@ -1799,6 +1812,7 @@ class TestExecutorRealization:
         with pytest.raises(CompileError, match="neither a 'host' .* nor an 'address'"):
             _realize_executor(node)
 
+    @posix_libraries
     def test_a_controllers_device_runtime_is_implied(self):
         """A controller dispatches a QNode, so it needs its device's runtime, which the compiled
         program would otherwise name by the compiling host's own absolute path. A remote node names
@@ -1819,6 +1833,7 @@ class TestExecutorRealization:
             plugins = _realize_executor(node)._cfg.plugins  # pylint: disable=protected-access
         assert plugins[-1] == "librtd_null_qubit.so"
 
+    @posix_libraries
     def test_a_dispatched_controller_names_its_runtime_by_filename(self):
         """A program carrying this installation's path opens it on the far machine and fails."""
         dev = qp.Backline(controller=_controller(remote=True), transport="rdma")
@@ -1843,6 +1858,7 @@ class TestExecutorRealization:
         dev = qp.Backline(controller=_controller(remote=True), transport="rdma")
         assert remote_device_lib(dev, "/opt/lib/librtd_null_qubit.dylib") == "librtd_null_qubit.so"
 
+    @posix_libraries
     def test_a_remote_controllers_device_runtime_is_not_carried(self, no_launch):
         """A node of another architecture needs the copy cross-built for its own bundle.
 
@@ -1866,6 +1882,7 @@ class TestExecutorRealization:
         assert cfg.plugins[-1] == "libdecoder.so"  # by filename: resolves against the workspace
         assert cfg.deploy == [str(lib)]  # and the file is carried there
 
+    @posix_libraries
     def test_a_coprocessor_on_this_machine_deploys_nothing(self, no_launch):
         """Its library is already reachable, so the full path is enough and nothing travels."""
         fn = qp.CoprocessorFunction("fn", lib_path="/opt/libdecode.so")
@@ -1880,6 +1897,7 @@ class TestExecutorRealization:
         plugins = _realize_executor(node)._cfg.plugins  # pylint: disable=protected-access
         assert plugins == list(_EXECUTOR_RUNTIME_PLUGINS)
 
+    @posix_libraries
     def test_plugins_the_node_named_keep_their_place(self, no_launch):
         """A runtime library the node names itself keeps the position it gave it rather than being
         added a second time, and the device runtime still lands last."""
@@ -1892,6 +1910,7 @@ class TestExecutorRealization:
         assert plugins.count("librt_capi.so") == 1
         assert plugins[-1] == "librtd_null_qubit.so"
 
+    @posix_libraries
     def test_a_node_on_this_machine_gets_full_library_paths(self, no_launch):
         """Its libraries come from this installation, so a filename alone would not resolve, and the
         device runtime keeps this platform's extension rather than a remote node's ``.so``."""

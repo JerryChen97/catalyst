@@ -43,7 +43,7 @@ from catalyst.utils.jnp_to_memref import (
     [
         (jnp.dtype(jnp.float64), ctypes.c_double),
         (jnp.dtype(jnp.float32), ctypes.c_float),
-        (jnp.dtype(jnp.int64), ctypes.c_long),
+        (jnp.dtype(jnp.int64), ctypes.c_int64),
         (jnp.dtype(jnp.bool_), ctypes.c_bool),
         (jnp.dtype(jnp.complex128), C128),
         (jnp.dtype(jnp.complex64), C64),
@@ -58,7 +58,7 @@ def test_as_ctype(inp, exp):
 @pytest.mark.parametrize(
     "inp, exp",
     [
-        (1, make_zero_d_memref_descriptor(ctypes.c_long)),
+        (1, make_zero_d_memref_descriptor(ctypes.c_int64)),
         (ShapedArray([], float), make_zero_d_memref_descriptor(ctypes.c_double)),
         (ShapedArray([1], float), make_nd_memref_descriptor(1, ctypes.c_double)),
         (ShapedArray([2, 2], float), make_nd_memref_descriptor(2, ctypes.c_double)),

@@ -17,7 +17,6 @@
 import os
 
 # pylint: disable=unused-argument
-import platform
 import tempfile
 from functools import partial
 from unittest.mock import Mock, patch
@@ -28,10 +27,9 @@ import pytest
 from pennylane2.devices import Device
 from pennylane2.devices.capabilities import OperatorProperties
 from pennylane2.transforms import split_non_commuting, split_to_single_terms
-from utils import CONFIG_CUSTOM_DEVICE
+from utils import CONFIG_CUSTOM_DEVICE, get_null_qubit_lib_path
 
 from catalyst import qjit
-from catalyst.compiler import get_lib_path
 from catalyst.device import QJITDevice, get_device_capabilities
 from catalyst.device.decomposition import measurements_from_counts, measurements_from_samples
 from catalyst.tracing.contexts import EvaluationContext, EvaluationMode
@@ -61,11 +59,8 @@ class CustomDevice(Device):
         """Returns a tuple consisting of the device name, and
         the location to the shared object with the C/C++ device implementation.
         """
-        system_extension = ".dylib" if platform.system() == "Darwin" else ".so"
         # Borrowing the NullQubit library:
-        lib_path = (
-            get_lib_path("runtime", "RUNTIME_LIB_DIR") + "/librtd_null_qubit" + system_extension
-        )
+        lib_path = get_null_qubit_lib_path()
         return "CustomQubit", lib_path
 
     def execute(self, circuits, execution_config):
@@ -93,11 +88,8 @@ class CustomDeviceLimitedMPs(Device):
         the location to the shared object with the C/C++ device implementation.
         """
 
-        system_extension = ".dylib" if platform.system() == "Darwin" else ".so"
         # Borrowing the NullQubit library:
-        lib_path = (
-            get_lib_path("runtime", "RUNTIME_LIB_DIR") + "/librtd_null_qubit" + system_extension
-        )
+        lib_path = get_null_qubit_lib_path()
         return "CustomDevice", lib_path
 
     def execute(self, circuits, execution_config):

@@ -15,6 +15,7 @@
 """PyTests for the AutoGraph source-to-source transformation feature."""
 
 import itertools
+import re
 import traceback
 import warnings
 from collections import defaultdict
@@ -142,7 +143,7 @@ class TestSourceCodeInfo:
         with pytest.warns(
             UserWarning,
             match=(
-                f'  File "{__file__}", line [0-9]+, in {main.__name__}\n'
+                f'  File "{re.escape(__file__)}", line [0-9]+, in {main.__name__}\n'
                 r"    for _ in range\(5\):"
             ),
         ):
@@ -164,7 +165,7 @@ class TestSourceCodeInfo:
         with pytest.warns(
             UserWarning,
             match=(
-                f'  File "{__file__}", line [0-9]+, in {main.__name__}\n'
+                f'  File "{re.escape(__file__)}", line [0-9]+, in {main.__name__}\n'
                 r"    for _ in range\(5\):"
             ),
         ):
@@ -188,7 +189,7 @@ class TestSourceCodeInfo:
         with pytest.warns(
             UserWarning,
             match=(
-                f'  File "{__file__}", line [0-9]+, in {inner.__name__}\n'
+                f'  File "{re.escape(__file__)}", line [0-9]+, in {inner.__name__}\n'
                 r"    for _ in range\(5\):"
             ),
         ):

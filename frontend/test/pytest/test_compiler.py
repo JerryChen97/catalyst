@@ -21,6 +21,7 @@ import os
 import pathlib
 import platform
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -46,6 +47,12 @@ from catalyst.utils.filesystem import Directory
 
 # pylint: disable=missing-function-docstring
 
+IS_WINDOWS = platform.system() == "Windows"
+# Compiled programs are linked into a shared library: a DLL on Windows, a .so elsewhere (macOS too).
+SHARED_LIB_SUFFIX = ".dll" if IS_WINDOWS else ".so"
+# A C compiler on the PATH: Windows has no c99 or cc, and clang is the one Catalyst links with there.
+C_COMPILER = "clang" if IS_WINDOWS else "c99"
+
 
 class TestCompilerOptions:
     """Unit test for Compiler class."""
@@ -53,7 +60,7 @@ class TestCompilerOptions:
     def test_catalyst_cc_available(self, monkeypatch):
         """Test that the compiler resolution order contains the preferred compiler and no warnings
         are emitted"""
-        compiler = "c99"
+        compiler = C_COMPILER
         monkeypatch.setenv("CATALYST_CC", compiler)
         # If a warning is emitted, raise an error.
         with warnings.catch_warnings():
@@ -303,9 +310,10 @@ class TestCompilerOutput:
 
         assert _catalyst(*flags, stdin=source) == ""
         output = tmp_path / (destination or "catalyst_module.o")
-        # ELF and Mach-O object headers on the supported Linux and macOS hosts.
+        # ELF, Mach-O and x86-64 COFF object headers on the supported Linux, macOS and Windows
+        # hosts.
         assert output.read_bytes().startswith(
-            (b"\x7fELF", b"\xcf\xfa\xed\xfe", b"\xce\xfa\xed\xfe")
+            (b"\x7fELF", b"\xcf\xfa\xed\xfe", b"\xce\xfa\xed\xfe", b"\x64\x86")
         )
 
     def test_default_object_filename(self, tmp_path, monkeypatch):
@@ -353,7 +361,7 @@ class TestCompilerOutput:
             ("opt", False, ".mlir"),
             ("opt-translate", False, ".ll"),
             ("all", False, ".o"),
-            ("all", True, ".so"),
+            ("all", True, SHARED_LIB_SUFFIX),
         ],
     )
     def test_frontend_output_path(self, tool, link, suffix, tmp_path):
@@ -429,6 +437,9 @@ class TestCompilerDiagnostics:
         assert command[1] == "--color"
 
 
+@pytest.mark.skipif(
+    IS_WINDOWS, reason="Windows links compiled programs without the optional runtime libraries"
+)
 class TestDefaultFlags:
     """Unit tests for optional libraries discovered in LinkerDriver.get_default_flags."""
 
@@ -476,9 +487,12 @@ class TestCompilerWarnings:
 
     def test_compiler_failed_warning(self):
         """Test that a warning is emitted when a compiler failed."""
+        compiler = "clang" if IS_WINDOWS else "cc"
         with pytest.warns(UserWarning, match="Compiler .* failed .*"):
             # pylint: disable=protected-access
-            LinkerDriver._attempt_link("cc", [""], "in.o", "out.so", CompileOptions(verbose=True))
+            LinkerDriver._attempt_link(
+                compiler, [""], "in.o", "out.so", CompileOptions(verbose=True)
+            )
 
 
 class TestCompilerErrors:
@@ -514,10 +528,16 @@ class TestCompilerErrors:
         """Test with non-default flags."""
         contents = """
 #include <stdexcept>
+// The frontend looks the functions up by name, which a Windows DLL only allows for its exports.
+#ifdef _WIN32
+#define EXPORT __declspec(dllexport)
+#else
+#define EXPORT
+#endif
 extern "C" {
-  void _catalyst_pyface_jit_cpp_exception_test(void*, void*);
-  void setup(int, char**);
-  void teardown();
+  EXPORT void _catalyst_pyface_jit_cpp_exception_test(void*, void*);
+  EXPORT void setup(int, char**);
+  EXPORT void teardown();
 }
 void setup(int argc, char** argv) {}
 void teardown() {}
@@ -538,10 +558,14 @@ void _catalyst_pyface_jit_cpp_exception_test(void*, void*) {
                     object_file = filename.replace(".c", ".o")
                     # libstdc++ has been deprecated on macOS in favour of libc++
                     libcpp = "-lstdc++" if platform.system() == "Linux" else "-lc++"
-                    subprocess.run(
-                        f"cc -shared {libcpp} -fPIC -x c++ {filename} -o {object_file}".split(),
-                        check=True,
-                    )
+                    command = f"cc -shared {libcpp} -fPIC -x c++ {filename} -o {object_file}"
+                    if IS_WINDOWS:
+                        # The MSVC linker takes no DLL in place of an object file: compile an
+                        # object file, for the DLL C runtime that compiled programs link against.
+                        command = (
+                            f"clang++ -fms-runtime-lib=dll -c -x c++ {filename} -o {object_file}"
+                        )
+                    subprocess.run(command.split(), check=True)
                     filename = str(pathlib.Path(object_file).absolute())
                     return filename
 
@@ -585,7 +609,7 @@ class TestCompilerState:
             ("llvmir", 2, ".ll"),
             ("llvmir_opt", 2, ".ll"),
             ("object", 3, ".o"),
-            ("binary", 4, ".so"),
+            ("binary", 4, SHARED_LIB_SUFFIX),
         ],
     )
     def test_aot_compile_up_to_target(self, target, num_stages_run, suffix):
@@ -620,7 +644,7 @@ class TestCompilerState:
         if target != "binary":
             assert f.compiled_function is None
             assert not f.fn_cache.cache
-            assert not list(workspace.glob("*.so"))
+            assert not list(workspace.glob(f"*{SHARED_LIB_SUFFIX}"))
         else:
             assert f.compiled_function is not None
             assert f.fn_cache.cache
@@ -732,6 +756,10 @@ class TestCompilerState:
             workflow.compiler.get_output_of("None-existing-pipeline", workflow.workspace)
         workflow.workspace.cleanup()
 
+    @pytest.mark.skipif(
+        IS_WINDOWS and shutil.which("clang") is None,
+        reason="linking a C source file takes clang on Windows",
+    )
     def test_compiler_driver_with_output_name(self):
         """Test with non-default output name."""
         with tempfile.TemporaryDirectory() as workspace:
@@ -753,9 +781,14 @@ class TestCompilerState:
                 print("int main() {}", file=f)
 
             object_file = filename.replace(".c", ".o")
-            libcpp = "-lstdc++" if platform.system() == "Linux" else "-lc++"
-            subprocess.run(f"c99 {libcpp} -c {filename} -o {object_file}".split(), check=True)
-            expected_outfilename = workspace + "a.so"
+            if IS_WINDOWS:
+                libcpp = ""  # the MSVC target has neither libstdc++ nor libc++
+            else:
+                libcpp = "-lstdc++" if platform.system() == "Linux" else "-lc++"
+            subprocess.run(
+                f"{C_COMPILER} {libcpp} -c {filename} -o {object_file}".split(), check=True
+            )
+            expected_outfilename = workspace + "a" + SHARED_LIB_SUFFIX
             observed_outfilename = LinkerDriver.run(object_file, flags=[])
 
             assert observed_outfilename == expected_outfilename
@@ -796,10 +829,10 @@ class TestCompilerState:
             "func.func @foo() { return }", "foo", Directory(tmp_path)
         )
         assert object_file == str(tmp_path / "foo.o")
-        assert not (tmp_path / "foo.so").exists()
+        assert not (tmp_path / f"foo{SHARED_LIB_SUFFIX}").exists()
 
         shared_object = compiler.link(object_file)
-        assert shared_object == str(tmp_path / "foo.so")
+        assert shared_object == str(tmp_path / f"foo{SHARED_LIB_SUFFIX}")
         assert pathlib.Path(shared_object).stat().st_size > 0
 
 

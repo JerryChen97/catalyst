@@ -14,7 +14,6 @@
 
 """Test built-in differentiation support in Catalyst."""
 
-import platform
 from dataclasses import replace
 from functools import partial
 
@@ -25,6 +24,7 @@ import pytest
 from jax import numpy as jnp
 from jax.tree_util import tree_all, tree_flatten, tree_map, tree_structure
 from pennylane2 import for_loop, grad, jacobian, qjit
+from utils import get_null_qubit_lib_path
 
 import catalyst
 import catalyst.utils.calculate_grad_shape as infer
@@ -37,7 +37,6 @@ from catalyst import (
     value_and_grad,
     vmap,
 )
-from catalyst.compiler import get_lib_path
 from catalyst.device.op_support import (
     _are_param_frequencies_same_as_catalyst,
     _has_grad_recipe,
@@ -2037,12 +2036,7 @@ class TestGradientMethodErrors:
                 """Returns a tuple consisting of the device name, and
                 the location to the shared object with the C/C++ device implementation.
                 """
-                system_extension = ".dylib" if platform.system() == "Darwin" else ".so"
-                lib_path = (
-                    get_lib_path("runtime", "RUNTIME_LIB_DIR")
-                    + "/librtd_null_qubit"
-                    + system_extension
-                )
+                lib_path = get_null_qubit_lib_path()
                 return "NullQubit", lib_path
 
             def execute(self, _circuits, _execution_config):

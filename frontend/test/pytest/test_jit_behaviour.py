@@ -1246,6 +1246,9 @@ class TestTwoQJITsOneName:
 
         assert foo_1() == 1
         assert foo_2() == 2
+        # Unload the programs before deleting their files, which Windows requires.
+        foo_1.compiled_function.shared_object.close()
+        foo_2.compiled_function.shared_object.close()
         foo_1.workspace.cleanup()
         foo_2.workspace.cleanup()
 

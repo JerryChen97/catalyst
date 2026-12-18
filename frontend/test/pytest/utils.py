@@ -28,6 +28,19 @@ TEST_PATH = os.path.dirname(__file__)
 CONFIG_CUSTOM_DEVICE = pathlib.Path(f"{TEST_PATH}/../custom_device/custom_device.toml")
 
 
+def get_null_qubit_lib_path():
+    """Return the path to the runtime library of null.qubit, which test devices borrow.
+
+    It is ``librtd_null_qubit.so`` on Linux and ``librtd_null_qubit.dylib`` on macOS. DLLs have no
+    ``lib`` prefix: on Windows it is ``rtd_null_qubit.dll``.
+    """
+    lib_dir = get_lib_path("runtime", "RUNTIME_LIB_DIR")
+    if platform.system() == "Windows":
+        return os.path.join(lib_dir, "rtd_null_qubit.dll")
+    system_extension = ".dylib" if platform.system() == "Darwin" else ".so"
+    return lib_dir + "/librtd_null_qubit" + system_extension
+
+
 def get_custom_qjit_device(num_wires, discards, additions, to_matrix_ops):
     """Generate a custom device without gates in discards.
 
@@ -67,11 +80,8 @@ def get_custom_qjit_device(num_wires, discards, additions, to_matrix_ops):
             the location to the shared object with the C/C++ device implementation.
             """
 
-            system_extension = ".dylib" if platform.system() == "Darwin" else ".so"
             # Borrowing the NullQubit library:
-            lib_path = (
-                get_lib_path("runtime", "RUNTIME_LIB_DIR") + "/librtd_null_qubit" + system_extension
-            )
+            lib_path = get_null_qubit_lib_path()
             return "NullQubit", lib_path
 
         def execute(self):

@@ -13,7 +13,6 @@
 # limitations under the License.
 """Test for the device preprocessing."""
 
-import platform
 from dataclasses import replace
 
 import numpy as np
@@ -27,7 +26,7 @@ from pennylane2.decomposition_rules.op_math.adjoint2 import (
 from pennylane2.devices import Device, NullQubit
 from pennylane2.devices.capabilities import DeviceCapabilities, OperatorProperties
 from pennylane2.tape import QuantumScript
-from utils import CONFIG_CUSTOM_DEVICE
+from utils import CONFIG_CUSTOM_DEVICE, get_null_qubit_lib_path
 
 from catalyst import CompileError, ctrl, qjit
 from catalyst.api_extensions.control_flow import (
@@ -39,7 +38,6 @@ from catalyst.api_extensions.control_flow import (
     while_loop,
 )
 from catalyst.api_extensions.quantum_operators import HybridAdjoint, adjoint
-from catalyst.compiler import get_lib_path
 from catalyst.device.decomposition import catalyst_decompose, decompose_ops_to_unitary
 from catalyst.jax_tracer import HybridOpRegion
 
@@ -108,10 +106,7 @@ class CustomDevice(Device):
         """Returns a tuple consisting of the device name, and
         the location to the shared object with the C/C++ device implementation.
         """
-        system_extension = ".dylib" if platform.system() == "Darwin" else ".so"
-        lib_path = (
-            get_lib_path("runtime", "RUNTIME_LIB_DIR") + "/librtd_null_qubit" + system_extension
-        )
+        lib_path = get_null_qubit_lib_path()
         return "dummy.remote", lib_path
 
     def execute(self, circuits, execution_config):

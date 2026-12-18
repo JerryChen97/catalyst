@@ -16,6 +16,8 @@
 ``runtime_call`` records, the libraries a device records through ``get_runtime_artifacts()``,
 and their collection into the compile options."""
 
+import os
+import re
 from pathlib import Path
 
 import jax.numpy as jnp
@@ -32,6 +34,8 @@ qp.runtime_declare("test_artifacts_symbol", "(ptr, u32) -> u64")
 
 LIB_A = "/tmp/libtest_artifact_a.so"
 LIB_B = "/tmp/libtest_artifact_b.so"
+# The linker reports a missing library by its absolute path, which on Windows is on a drive.
+MISSING_LIB_A = f"could not locate runtime library {re.escape(os.path.abspath(LIB_A))}"
 
 
 def lower(fn, args):
@@ -107,13 +111,15 @@ def collect_from(mlir_text):
 def test_nested_modules_are_collected_and_deduplicated():
     """Every module is reached at any depth, and a library named by two of them appears once."""
 
-    collected = collect_from("""
+    collected = collect_from(
+        """
         module attributes {catalyst.runtime_artifacts = ["/outer.so", "/shared.so"]} {
           module attributes {catalyst.runtime_artifacts = ["/shared.so", "/inner.so"]} {
             module attributes {catalyst.runtime_artifacts = ["/deepest.so"]} { }
           }
         }
-        """)
+        """
+    )
 
     assert collected == ("/outer.so", "/shared.so", "/inner.so", "/deepest.so")
 
@@ -121,14 +127,16 @@ def test_nested_modules_are_collected_and_deduplicated():
 def test_only_module_operations_are_consulted():
     """The attribute is read off modules alone, and no other operation is traversed."""
 
-    collected = collect_from("""
+    collected = collect_from(
+        """
         module attributes {catalyst.runtime_artifacts = ["/outer.so"]} {
           "some.holder"() ({
             module attributes {catalyst.runtime_artifacts = ["/under_an_op.so"]} { }
             "some.terminator"() : () -> ()
           }) {catalyst.runtime_artifacts = ["/on_an_op.so"]} : () -> ()
         }
-        """)
+        """
+    )
 
     assert collected == ("/outer.so",)
 
@@ -142,7 +150,7 @@ def test_compile_error_if_library_not_found():
     def circuit():
         return qp.expval(qp.PauliZ(0))
 
-    with pytest.raises(CompileError, match=f"could not locate runtime library .*{LIB_A}"):
+    with pytest.raises(CompileError, match=MISSING_LIB_A):
         circuit()
 
 
@@ -157,7 +165,7 @@ def test_libraries_reach_the_linker_under_instrumentation():
 
     keep_intermediate = circuit.compile_options.keep_intermediate
     with debug.instrumentation("runtime_artifacts", filename=None):
-        with pytest.raises(CompileError, match=f"could not locate runtime library .*{LIB_A}"):
+        with pytest.raises(CompileError, match=MISSING_LIB_A):
             circuit()
 
     assert circuit.compile_options is circuit.compiler.options

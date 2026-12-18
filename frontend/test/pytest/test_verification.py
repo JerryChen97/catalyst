@@ -14,7 +14,6 @@
 
 """Test program verification routines"""
 
-import platform
 from copy import deepcopy
 from unittest.mock import patch
 
@@ -23,6 +22,7 @@ import pytest
 from pennylane2.devices.capabilities import OperatorProperties
 from pennylane2.measurements import ExpectationMP, VarianceMP
 from pennylane2.ops import Adjoint, Controlled
+from utils import get_null_qubit_lib_path
 
 from catalyst import (
     CompileError,
@@ -35,7 +35,6 @@ from catalyst import (
     qjit,
 )
 from catalyst.api_extensions import HybridAdjoint, HybridCtrl
-from catalyst.compiler import get_lib_path
 from catalyst.device import get_device_capabilities
 from catalyst.device.qjit_device import RUNTIME_OPERATIONS, get_qjit_device_capabilities
 from catalyst.device.verification import validate_measurements, verify_operations
@@ -94,11 +93,8 @@ def get_custom_device(
             the location to the shared object with the C/C++ device implementation.
             """
 
-            system_extension = ".dylib" if platform.system() == "Darwin" else ".so"
             # Borrowing the NullQubit library:
-            lib_path = (
-                get_lib_path("runtime", "RUNTIME_LIB_DIR") + "/librtd_null_qubit" + system_extension
-            )
+            lib_path = get_null_qubit_lib_path()
             return "NullQubit", lib_path
 
         def execute(self, _circuits, _execution_config):

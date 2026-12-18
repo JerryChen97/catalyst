@@ -18,6 +18,7 @@ its local / remote subclasses. ``subprocess.Popen`` is mocked throughout."""
 
 import re
 import subprocess
+import sys
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -701,6 +702,7 @@ class TestProcessLogAndTeardown:
         """The pump reads a single stream, so the child's stderr has to arrive on stdout."""
         # Popen as a context manager closes the pipes and reaps the child on exit, so nothing
         # is left behind even if the assertion fails.
-        with _ExecutorProcess._popen(["sh", "-c", "echo out; echo err >&2"]) as proc:
+        child = "import sys; print('out', flush=True); print('err', file=sys.stderr, flush=True)"
+        with _ExecutorProcess._popen([sys.executable, "-c", child]) as proc:
             lines = [line.strip() for line in proc.stdout]
         assert lines == ["out", "err"]
