@@ -369,15 +369,14 @@ jobs:
         path: ${{ env.BUILD_ROOT }}\${{ matrix.dependency }}
         key: ${{ steps.keys.outputs.build }}
 
+  # A single wheel: catalyst.exe and the runtime do not depend on the Python version, and the
+  # Python extensions use the stable ABI, so the cp312-abi3 wheel installs on Python 3.12 and later.
+  # The test job checks it on each Python version that Catalyst supports.
   catalyst-windows-wheels-x86_64:
     needs: [constants, build-llvm, build-dependencies]
-    name: Build Wheels (Python ${{ matrix.python_version }})
+    name: Build Wheel (abi3, Python ${{ needs.constants.outputs.primary_python_version }})
     runs-on: windows-2022
     timeout-minutes: 240
-    strategy:
-      fail-fast: false
-      matrix:
-        python_version: ${{ fromJson(needs.constants.outputs.python_versions) }}
 
     steps:
     - name: Configure git
@@ -393,7 +392,7 @@ jobs:
     - name: Setup Python version
       uses: actions/setup-python@v5
       with:
-        python-version: ${{ matrix.python_version }}
+        python-version: ${{ needs.constants.outputs.primary_python_version }}
 
     - name: Install Dependencies (Python)
       run: |
@@ -572,7 +571,7 @@ jobs:
     - name: Upload Wheel Artifact
       uses: actions/upload-artifact@v4
       with:
-        name: catalyst-windows_x86_64-wheel-py-${{ matrix.python_version }}.zip
+        name: catalyst-windows_x86_64-wheel-abi3.zip
         path: ${{ github.workspace }}/dist/
         retention-days: 14
 
@@ -600,23 +599,11 @@ jobs:
       with:
         ref: ${{ inputs.branch || github.ref }}
 
-    # choose FORWARD_COMPAT_BASE_VERSION if python version > FORWARD_COMPAT_BASE_VERSION
-    - name: Determine which python build version to use
-      id: python_build_version
-      env:
-        FORWARD_COMPAT_BASE_VERSION: ${{ needs.constants.outputs.forward_compat_python_version }}
-        IS_VERSION_SUPPORTED: ${{ contains(fromJson(needs.constants.outputs.python_versions), matrix.python_version) }}
-      run: |
-        if ($env:IS_VERSION_SUPPORTED -eq "true") {
-          "python_build_version=${{ matrix.python_version }}" >> $env:GITHUB_OUTPUT
-        } else {
-          "python_build_version=$env:FORWARD_COMPAT_BASE_VERSION" >> $env:GITHUB_OUTPUT
-        }
-
+    # Every Python version tests the same abi3 wheel.
     - name: Download Wheel Artifact
       uses: actions/download-artifact@v4
       with:
-        name: catalyst-windows_x86_64-wheel-py-${{ steps.python_build_version.outputs.python_build_version }}.zip
+        name: catalyst-windows_x86_64-wheel-abi3.zip
         path: ${{ github.workspace }}/dist
 
     - name: Setup Python version
