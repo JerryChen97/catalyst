@@ -84,6 +84,12 @@ endif()
 if(WIN32)
     # Use the C runtime functions (getenv, strncpy, ...) without the MSVC deprecation warnings.
     add_compile_definitions(_CRT_SECURE_NO_WARNINGS)
+    # The Microsoft C runtime defines M_PI, M_SQRT2, ... in <cmath> only with _USE_MATH_DEFINES.
+    add_compile_definitions(_USE_MATH_DEFINES)
+    # The runtime's C API (extern "C") reports errors by throwing C++ exceptions, which its callers
+    # catch. With CMake's default /EHsc, MSVC and clang-cl assume that extern "C" functions never
+    # throw and drop the handlers around their calls, so the exceptions escape. /EHs keeps them.
+    string(REPLACE "/EHsc" "/EHs" CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS}")
 endif()
 
 ######################

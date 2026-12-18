@@ -593,9 +593,9 @@ TEST_CASE("Test __catalyst__qis__Gradient_params Op=[Hadamard,RZ,RY,RZ,S,T,Param
 
     std::vector<int64_t> trainParams{0, 1, 2};
     size_t J = trainParams.size();
-    double *buffer = new double[J];
+    double *buffer = new double[J]();
     MemRefT_double_1d result = {buffer, buffer, 0, {J}, {1}};
-    double *buffer_tp = new double[J];
+    double *buffer_tp = new double[J]();
     MemRefT_double_1d result_tp = {buffer_tp, buffer_tp, 0, {J}, {1}};
     int64_t *buffer_tp_memref = trainParams.data();
     MemRefT_int64_1d tp_memref = {buffer_tp_memref, buffer_tp_memref, 0, {trainParams.size()}, {1}};
