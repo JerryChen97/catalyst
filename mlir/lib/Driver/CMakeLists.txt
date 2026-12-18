@@ -89,8 +89,12 @@ set(LIBS
 ###################################
 ## Quantum Python Decompositions ##
 ###################################
-add_subdirectory(../Quantum/Transforms/QuantumPythonDecompositions
-    ${CMAKE_BINARY_DIR}/QuantumPythonDecompositionsBuild)
+# Not on Windows yet: the plugin uses MLIR and LLVM symbols of the `catalyst` executable, which a
+# Windows DLL cannot import from an executable that links MLIR statically (see QPDLoader.cpp).
+if(NOT WIN32)
+    add_subdirectory(../Quantum/Transforms/QuantumPythonDecompositions
+        ${CMAKE_BINARY_DIR}/QuantumPythonDecompositionsBuild)
+endif()
 
 add_mlir_library(CatalystCompilerDriver
     Main.cpp
@@ -106,7 +110,9 @@ add_mlir_library(CatalystCompilerDriver
     MLIRSupport
 )
 
-add_dependencies(CatalystCompilerDriver QuantumPythonDecompositions)
+if(NOT WIN32)
+    add_dependencies(CatalystCompilerDriver QuantumPythonDecompositions)
+endif()
 
 #########################################################
 ## importable module with default pipeline definitions ##

@@ -16,6 +16,7 @@
 
 #include <algorithm>
 #include <cassert>
+#include <iterator> // back_inserter
 #include <numeric>
 #include <string>
 #include <vector>

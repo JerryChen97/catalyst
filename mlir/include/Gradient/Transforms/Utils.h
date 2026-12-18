@@ -22,9 +22,10 @@ using namespace mlir;
 
 namespace catalyst {
 namespace gradient {
-void wrapMemRefArgs(func::FuncOp, const TypeConverter *, RewriterBase &, Location, bool = false);
-void wrapMemRefArgsFunc(func::FuncOp, const TypeConverter *, RewriterBase &, Location,
-                        bool = false);
+LogicalResult wrapMemRefArgs(func::FuncOp, const TypeConverter *, RewriterBase &, Location,
+                             bool = false);
+LogicalResult wrapMemRefArgsFunc(func::FuncOp, const TypeConverter *, RewriterBase &, Location,
+                                 bool = false);
 void wrapMemRefArgsCallsites(func::FuncOp, const TypeConverter *, RewriterBase &, Location,
                              bool = false);
 LLVM::GlobalOp insertEnzymeCustomGradient(OpBuilder &builder, ModuleOp moduleOp, Location loc,

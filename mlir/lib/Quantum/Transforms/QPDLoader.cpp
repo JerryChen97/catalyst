@@ -153,6 +153,17 @@ void ensureLibpythonLoaded(std::string libpythonPath) {
 }
 
 PythonRuleLoweringFn loadAndResolve(std::string libQPDPath, std::string libpythonPath) {
+#ifdef _WIN32
+    // The plugin calls into the MLIR and LLVM code of this executable, which links them
+    // statically. A Windows DLL can only use symbols that the executable exports, and MLIR's type
+    // IDs are data, which a DLL cannot import without dllimport declarations. The plugin is not
+    // built on Windows yet.
+    (void)libQPDPath;
+    (void)libpythonPath;
+    llvm::errs() << "[QPD-loader] Decomposition rules written in Python are not supported on "
+                    "Windows yet.\n";
+    return nullptr;
+#endif
     std::string path = resolvePluginPath(libQPDPath);
     if (path.empty()) {
         llvm::errs() << "[QPD-loader] The plugin path could not be resolved.\n";

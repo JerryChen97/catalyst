@@ -679,7 +679,9 @@ struct ReplaceCallbackOpWithFuncOp : public OpConversionPattern<CallbackOp> {
         auto ctx = rewriter.getContext();
         func->setAttr("passthrough", ArrayAttr::get(ctx, passthrough));
         auto typeConverter = getTypeConverter();
-        gradient::wrapMemRefArgsFunc(func, typeConverter, rewriter, op.getLoc());
+        if (failed(gradient::wrapMemRefArgsFunc(func, typeConverter, rewriter, op.getLoc()))) {
+            return failure();
+        }
         rewriter.eraseOp(op);
         return success();
     }

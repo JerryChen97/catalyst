@@ -115,6 +115,24 @@ if(MSVC)
   # with exceptions and RTTI, as they get with GCC and Clang. Restore those defaults for them; the
   # per-target flags of LLVM-style targets come later on the command line and take precedence.
   string(APPEND CMAKE_CXX_FLAGS " /EHsc /GR")
+
+  # Enzyme includes some LLVM headers with `#define private public`, and the MSVC ABI encodes the
+  # access of class members in their names: map the names Enzyme uses to LLVM's own (see the script).
+  find_library(ENZYME_STATIC_LIBRARY EnzymeStatic-${LLVM_VERSION_MAJOR} PATHS ${Enzyme_DIR}/Enzyme/
+               NO_DEFAULT_PATH)
+  find_program(LLVM_NM llvm-nm HINTS ${LLVM_TOOLS_BINARY_DIR})
+  if(ENZYME_STATIC_LIBRARY AND LLVM_NM)
+    set(ENZYME_ALTERNATENAMES "${CMAKE_BINARY_DIR}/enzyme-alternatenames.rsp")
+    execute_process(
+      COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/cmake/enzyme_msvc_alternatenames.py"
+              "${LLVM_NM}" "${ENZYME_STATIC_LIBRARY}" "${LLVM_LIBRARY_DIR}" "${ENZYME_ALTERNATENAMES}"
+      COMMAND_ERROR_IS_FATAL ANY
+    )
+    add_link_options("@${ENZYME_ALTERNATENAMES}")
+  else()
+    message(WARNING "Enzyme or llvm-nm not found: Enzyme's references to private LLVM members will "
+                    "not link")
+  endif()
 endif()
 
 # LLVM's CMake options generate linker warnings on macOS when building modules (e.g. the Python

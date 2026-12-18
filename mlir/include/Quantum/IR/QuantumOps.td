@@ -82,7 +82,7 @@ def DeviceInitOp : Quantum_Op<"device"> {
              "mlir::StringAttr":$device_name,
              "mlir::StringAttr":$kwargs
         ),[{
-            DeviceInitOp::build($_builder, $_state, shots, false, lib, device_name, kwargs);
+            DeviceInitOp::build($_builder, $_state, shots, mlir::UnitAttr(), lib, device_name, kwargs);
         }]>,
     ];
 }

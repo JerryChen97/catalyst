@@ -117,7 +117,6 @@ def main():
 
     # Compiler
     copy([os.path.join(dialects_lib, "default_pipelines*.pyd")], lib)
-    copy([os.path.join(dialects_lib, "QuantumPythonDecompositions.dll")], lib)
     copy([os.path.join(dialects_bin, "catalyst.exe")], os.path.join(CATALYST, "bin"))
 
     # MLIR Python bindings

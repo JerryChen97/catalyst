@@ -594,16 +594,18 @@ catalyst::driver::parsePipelines(const cl::list<std::string> &catalystPipeline) 
 
 std::string CompilerOutput::nextPassDumpFilename(const std::string &pipelineName,
                                                  const std::string &ext) {
-    return std::filesystem::path(currentStage) /
-           std::filesystem::path(std::to_string(this->passCounter++) + "_" + pipelineName)
-               .replace_extension(ext);
+    return (std::filesystem::path(currentStage) /
+            std::filesystem::path(std::to_string(this->passCounter++) + "_" + pipelineName)
+                .replace_extension(ext))
+        .string();
 }
 
 std::string CompilerOutput::nextPipelineSummaryFilename(const std::string &pipelineName,
                                                         const std::string &ext) {
     return std::filesystem::path(std::to_string(this->globalPipelineCounter) + "_After" +
                                  pipelineName)
-        .replace_extension(ext);
+        .replace_extension(ext)
+        .string();
 }
 
 void CompilerOutput::setStage(const std::string &stageName) {
