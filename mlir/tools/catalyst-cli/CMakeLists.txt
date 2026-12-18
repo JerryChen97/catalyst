@@ -63,3 +63,18 @@ llvm_update_compile_flags(catalyst-cli)
 mlir_check_all_link_libraries(catalyst-cli)
 export_executable_symbols_for_plugins(catalyst-cli)
 set_target_properties(catalyst-cli PROPERTIES OUTPUT_NAME catalyst)
+
+# On Windows, link LLD's COFF linker into the compiler (`catalyst lld-link`), so that compiled
+# programs can be linked without an LLVM or Visual Studio installation. It needs an LLVM build with
+# LLD (LLVM_ENABLE_PROJECTS="mlir;lld"); without one, the frontend links with clang instead.
+if(WIN32)
+    find_package(LLD CONFIG QUIET HINTS "${LLVM_DIR}/../lld")
+    if(LLD_FOUND)
+        message(STATUS "Using LLDConfig.cmake in: ${LLD_CMAKE_DIR}")
+        target_include_directories(catalyst-cli SYSTEM PRIVATE ${LLD_INCLUDE_DIRS})
+        target_link_libraries(catalyst-cli PRIVATE lldCOFF lldCommon)
+        target_compile_definitions(catalyst-cli PRIVATE CATALYST_ENABLE_LLD)
+    else()
+        message(STATUS "LLD not found: catalyst.exe is built without its linker (catalyst lld-link)")
+    endif()
+endif()

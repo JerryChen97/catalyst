@@ -72,9 +72,12 @@ class LinkerDriver:
     5. c89: Usually defaults to gcc, but no linker interface is specified.
     6. cc: Usually defaults to gcc, however POSIX states that it is deprecated.
 
-    On Windows, only clang is attempted: Catalyst links DLLs against the MSVC runtime, which
-    requires the clang driver (from an LLVM installation) and the Visual Studio Build Tools (for the
-    MSVC and Windows SDK libraries). A compiler given with CATALYST_CC must accept clang's flags.
+    On Windows, Catalyst's built-in linker (``catalyst lld-link``, see
+    ``_get_builtin_linker_windows``) comes after CATALYST_CC, when the installation has one. It needs
+    no LLVM or Visual Studio installation. Then only clang is attempted, which links against the
+    MSVC runtime and requires the clang driver (from an LLVM installation) and the Visual Studio
+    Build Tools (for the MSVC and Windows SDK libraries). A compiler given with CATALYST_CC must
+    accept clang's flags.
     """
 
     _default_fallback_compilers = ["clang"] if IS_WINDOWS else ["clang", "gcc", "c99", "c89", "cc"]
@@ -210,13 +213,18 @@ class LinkerDriver:
         return default_flags
 
     @staticmethod
-    def _get_default_flags_windows(options, mlir_lib_path, rt_lib_path):  # pragma: no cover
-        """Default flags to link a compiled program into a DLL on Windows, with the clang driver.
+    def _get_windows_link_inputs(options, mlir_lib_path, rt_lib_path):  # pragma: no cover
+        """The libraries that a compiled program links against on Windows.
 
         Windows has no rpath: when the program is loaded, the DLLs it depends on are found in the
         directories registered with ``os.add_dll_directory`` (see
         ``catalyst.utils.runtime_environment.add_dll_directories``). Linking uses the import
         libraries (.lib) that come with those DLLs.
+
+        Returns:
+            Tuple[List[str], List[str], List[str]]: the directories to search for libraries, the
+            names of the libraries to find there (without the .lib extension), and the paths of
+            other import libraries.
         """
         if options.async_qnodes:
             raise CompileError("Asynchronous QNodes are not supported on Windows yet.")
@@ -243,25 +251,15 @@ class LinkerDriver:
                 "Please ensure that scipy_openblas32 is installed and available via pip."
             )
 
-        default_flags = [
-            "-shared",
-            # Use the DLL version of the MSVC runtime (/MD), like the Catalyst libraries and Python
-            # extensions do, rather than the static runtime that clang links by default.
-            "-nostdlib",
-            "-lmsvcrt",
-            "-lvcruntime",
-            "-lucrt",
-            "-lkernel32",
-            "-loldnames",
-            *[f"-L{lib_dir}" for lib_dir in lib_dirs],
-            "-lrt_capi",
-            "-lmlir_c_runner_utils",  # required for memref.copy
-            search_result[0],  # required for custom_calls lib
-            "-lcustom_calls",
-            "-lmlir_async_runtime",
-            "-lrt_rsdecomp",
-            "-lrt_decoder",
+        libraries = [
+            "rt_capi",
+            "mlir_c_runner_utils",  # required for memref.copy
+            "custom_calls",
+            "mlir_async_runtime",
+            "rt_rsdecomp",
+            "rt_decoder",
         ]
+        import_libraries = [search_result[0]]  # required for custom_calls lib
 
         # Link the import libraries of the shared libraries from local `runtime_call`s and from the
         # device's `get_runtime_artifacts()` method (see the Linux and macOS flags above).
@@ -275,9 +273,88 @@ class LinkerDriver:
                     f"could not locate the import library {import_library} of runtime library "
                     f"{artifact_path}, which is required to link against it on Windows"
                 )
-            default_flags.append(import_library)
+            import_libraries.append(import_library)
 
-        return default_flags
+        return lib_dirs, libraries, import_libraries
+
+    @staticmethod
+    def _get_default_flags_windows(options, mlir_lib_path, rt_lib_path):  # pragma: no cover
+        """Default flags to link a compiled program into a DLL on Windows, with the clang driver."""
+        lib_dirs, libraries, import_libraries = LinkerDriver._get_windows_link_inputs(
+            options, mlir_lib_path, rt_lib_path
+        )
+        return [
+            "-shared",
+            # Use the DLL version of the MSVC runtime (/MD), like the Catalyst libraries and Python
+            # extensions do, rather than the static runtime that clang links by default.
+            "-nostdlib",
+            "-lmsvcrt",
+            "-lvcruntime",
+            "-lucrt",
+            "-lkernel32",
+            "-loldnames",
+            *[f"-L{lib_dir}" for lib_dir in lib_dirs],
+            *[f"-l{library}" for library in libraries],
+            *import_libraries,
+        ]
+
+    @staticmethod
+    def _get_builtin_linker_windows():  # pragma: no cover
+        """Catalyst's built-in linker on Windows, if this installation has one.
+
+        A Windows wheel built with LLD has LLD's COFF linker in the compiler (``catalyst lld-link``)
+        and ships, in ``lib/windows-link``, what compiled programs link with in place of the MSVC
+        runtime and Windows SDK libraries: import libraries of the system DLLs that generated code
+        calls, made from the .def files of ``mlir/tools/catalyst-cli/windows-link``, and a small
+        object file (``dll_stub.obj``). Linking then needs no LLVM or Visual Studio installation.
+
+        Returns:
+            Optional[Tuple[List[str], str]]: the command that runs the linker and the directory of
+            these files, or None.
+        """
+        link_dir = path.join(get_lib_path("runtime", "RUNTIME_LIB_DIR"), "windows-link")
+        cli_path = get_cli_path()
+        if not (path.isfile(path.join(link_dir, "dll_stub.obj")) and path.isfile(cli_path)):
+            return None
+        return [cli_path, "lld-link"], link_dir
+
+    @staticmethod
+    def _get_builtin_linker_flags_windows(options, link_dir):  # pragma: no cover
+        """Flags of ``catalyst lld-link`` (those of ``lld-link``) to link a compiled program."""
+        mlir_lib_path = get_lib_path("llvm", "MLIR_LIB_DIR")
+        rt_lib_path = get_lib_path("runtime", "RUNTIME_LIB_DIR")
+        lib_dirs, libraries, import_libraries = LinkerDriver._get_windows_link_inputs(
+            options, mlir_lib_path, rt_lib_path
+        )
+        return [
+            "/dll",
+            # Compiled programs have no static constructors and do not use the C runtime's
+            # per-module state: they need no entry point, and no static part of the MSVC runtime.
+            "/noentry",
+            "/nodefaultlib",
+            "/machine:x64",
+            "/nologo",
+            *[f"/libpath:{lib_dir}" for lib_dir in lib_dirs],
+            *[f"{library}.lib" for library in libraries],
+            *import_libraries,
+            path.join(link_dir, "dll_stub.obj"),
+            *sorted(glob.glob(path.join(link_dir, "*.lib"))),
+        ]
+
+    @staticmethod
+    def _attempt_builtin_link_windows(linker, infile, outfile, options):  # pragma: no cover
+        """Link with Catalyst's built-in linker (see ``_get_builtin_linker_windows``)."""
+        command, link_dir = linker
+        flags = LinkerDriver._get_builtin_linker_flags_windows(options, link_dir)
+        try:
+            run_writing_command(command + flags + [infile, f"/out:{outfile}"], options)
+            return True
+        except subprocess.CalledProcessError as e:
+            if options.verbose:
+                msg = f"Catalyst's built-in linker failed with exit code {e.returncode}. "
+                msg += "Falling back to clang."
+                warnings.warn(msg, UserWarning)
+            return False
 
     @staticmethod
     def _get_compiler_fallback_order(fallback_compilers):
@@ -352,12 +429,34 @@ class LinkerDriver:
             outfile = LinkerDriver.get_output_filename(infile)
         if options is None:
             options = CompileOptions()
+        # On Windows, Catalyst's built-in linker, when the installation has one, comes after the
+        # compiler of $CATALYST_CC and before clang. It is skipped when the caller chooses the flags
+        # or the compilers, which are those of a compiler driver.
+        builtin_linker = None
+        if IS_WINDOWS and flags is None and fallback_compilers is None:  # pragma: no cover
+            builtin_linker = LinkerDriver._get_builtin_linker_windows()
         if flags is None:
             flags = LinkerDriver.get_default_flags(options)
         if fallback_compilers is None:
             fallback_compilers = LinkerDriver._default_fallback_compilers
-        for compiler in LinkerDriver._available_compilers(fallback_compilers):
-            success = LinkerDriver._attempt_link(compiler, flags, infile, outfile, options)
+
+        compilers = list(LinkerDriver._available_compilers(fallback_compilers))
+        attempts = [
+            lambda c=compiler: LinkerDriver._attempt_link(c, flags, infile, outfile, options)
+            for compiler in compilers
+        ]
+        if builtin_linker is not None:  # pragma: no cover
+            preferred_compiler = os.environ.get("CATALYST_CC")
+            position = 1 if compilers and compilers[0] == preferred_compiler else 0
+            attempts.insert(
+                position,
+                lambda: LinkerDriver._attempt_builtin_link_windows(
+                    builtin_linker, infile, outfile, options
+                ),
+            )
+
+        for attempt in attempts:
+            success = attempt()
             if options.verbose:
                 print("Shared object linking successful", file=options.logfile)
             if success:
@@ -367,8 +466,9 @@ class LinkerDriver:
         msg += "compiler was found by Catalyst, please specify a compatible one via $CATALYST_CC."
         if IS_WINDOWS:  # pragma: no cover
             msg += (
-                " On Windows, Catalyst links with clang: install LLVM (with clang on the PATH) and "
-                "the Visual Studio Build Tools (MSVC and the Windows SDK)."
+                " On Windows, Catalyst links with its built-in linker when its wheel includes one, "
+                "and otherwise with clang: install LLVM (with clang on the PATH) and the Visual "
+                "Studio Build Tools (MSVC and the Windows SDK)."
             )
         raise CompileError(msg)
 

@@ -40,7 +40,7 @@ env:
   CXX: clang-cl
   BUILD_ROOT: C:\b
   # Bump to discard the cached builds of the dependencies, e.g. after changing their build options.
-  WINDOWS_CACHE_VERSION: v1
+  WINDOWS_CACHE_VERSION: v2
 
 defaults:
   run:
@@ -92,7 +92,7 @@ jobs:
       uses: actions/cache@v4
       with:
         path: ${{ github.workspace }}/mlir/llvm-project
-        key: llvm-${{ needs.constants.outputs.llvm_version }}-windows-source
+        key: llvm-${{ needs.constants.outputs.llvm_version }}-windows-source-${{ env.WINDOWS_CACHE_VERSION }}
         lookup-only: ${{ steps.cache-llvm-build.outputs.cache-hit == 'true' }}
 
     - name: Clone LLVM Submodule
@@ -104,6 +104,7 @@ jobs:
         path: ${{ github.workspace }}/mlir/llvm-project
         sparse-checkout: |
           cmake
+          lld
           llvm
           mlir
           third-party
@@ -156,7 +157,7 @@ jobs:
               -DCMAKE_CXX_COMPILER=clang-cl `
               -DCMAKE_LINKER=lld-link `
               -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreadedDLL `
-              -DLLVM_ENABLE_PROJECTS=mlir `
+              -DLLVM_ENABLE_PROJECTS="mlir;lld" `
               -DLLVM_TARGETS_TO_BUILD=host `
               -DLLVM_ENABLE_ASSERTIONS=ON `
               -DLLVM_BUILD_EXAMPLES=OFF `
@@ -175,9 +176,11 @@ jobs:
 
         # Catalyst needs the LLVM and MLIR libraries, MLIRTestDialect (linked by catalyst-cli), the
         # MLIR runner libraries that compiled programs load, the MLIR Python sources and modules
-        # that Catalyst's Python package copies, and the tools of the build and tests.
+        # that Catalyst's Python package copies, the tools of the build and tests, and LLD's COFF
+        # linker, which catalyst-cli includes (`catalyst lld-link`) so that compiled programs can be
+        # linked without LLVM or the Visual Studio Build Tools on the user's machine.
         cmake --build $env:BUILD_ROOT\llvm --target `
-              llvm-libraries mlir-libraries MLIRTestDialect MLIRPythonModules `
+              llvm-libraries mlir-libraries MLIRTestDialect MLIRPythonModules lldCOFF lldCommon `
               mlir_c_runner_utils mlir_async_runtime mlir_float16_utils `
               mlir-opt mlir-tblgen llvm-tblgen llvm-config FileCheck not count
         if ($LASTEXITCODE) { exit $LASTEXITCODE }
@@ -268,7 +271,7 @@ jobs:
       uses: actions/cache/restore@v4
       with:
         path: ${{ github.workspace }}/mlir/llvm-project
-        key: llvm-${{ needs.constants.outputs.llvm_version }}-windows-source
+        key: llvm-${{ needs.constants.outputs.llvm_version }}-windows-source-${{ env.WINDOWS_CACHE_VERSION }}
         fail-on-cache-miss: True
 
     - name: Get Cached LLVM Build
@@ -400,7 +403,7 @@ jobs:
       uses: actions/cache/restore@v4
       with:
         path: ${{ github.workspace }}/mlir/llvm-project
-        key: llvm-${{ needs.constants.outputs.llvm_version }}-windows-source
+        key: llvm-${{ needs.constants.outputs.llvm_version }}-windows-source-${{ env.WINDOWS_CACHE_VERSION }}
         fail-on-cache-miss: True
 
     - name: Get Cached LLVM Build
@@ -670,6 +673,13 @@ jobs:
         $backends = @("null.qubit")
         if ($env:LIGHTNING_REPOSITORY) { $backends += "lightning.qubit" }
         $env:SMOKE_TEST_BACKENDS = $backends -join ","
+
+        # Compiled programs must link with Catalyst's built-in linker, as on a machine without LLVM
+        # or Visual Studio: check that the wheel has it, and hide clang, the fallback, from the PATH.
+        $windows_link = python -c "import catalyst, os; print(os.path.join(os.path.dirname(catalyst.__file__), 'lib', 'windows-link', 'dll_stub.obj'))"
+        if (-not (Test-Path $windows_link)) { Write-Error "The wheel has no built-in linker files"; exit 1 }
+        $env:PATH = ($env:PATH -split ';' | Where-Object { $_ -and -not (Test-Path (Join-Path $_ 'clang.exe')) }) -join ';'
+        if (Get-Command clang -ErrorAction SilentlyContinue) { Write-Error "clang is still on the PATH"; exit 1 }
         @'
         import os
 

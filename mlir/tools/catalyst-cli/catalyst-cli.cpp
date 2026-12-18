@@ -14,4 +14,34 @@
 
 #include "Driver/CompilerDriver.h"
 
-int main(int argc, char **argv) { return QuantumDriverMainFromCL(argc, argv); }
+#ifdef CATALYST_ENABLE_LLD
+#include <cstring>
+#include <vector>
+
+#include "llvm/Support/raw_ostream.h"
+
+#include "lld/Common/Driver.h"
+
+LLD_HAS_DRIVER(coff)
+
+// `catalyst lld-link <arguments>` runs LLD's COFF linker, which is linked into the compiler, with
+// the arguments of `lld-link`. The frontend uses it to link compiled programs on Windows, without
+// the clang driver and the linker of an LLVM or Visual Studio installation.
+static int runLLDLink(int argc, char **argv) {
+    // LLD picks the COFF flavor from the name of the program, the first argument.
+    std::vector<const char *> args{"lld-link"};
+    args.insert(args.end(), argv + 2, argv + argc);
+    lld::Result result =
+        lld::lldMain(args, llvm::outs(), llvm::errs(), {{lld::WinLink, &lld::coff::link}});
+    return result.retCode;
+}
+#endif
+
+int main(int argc, char **argv) {
+#ifdef CATALYST_ENABLE_LLD
+    if (argc > 1 && std::strcmp(argv[1], "lld-link") == 0) {
+        return runLLDLink(argc, argv);
+    }
+#endif
+    return QuantumDriverMainFromCL(argc, argv);
+}
