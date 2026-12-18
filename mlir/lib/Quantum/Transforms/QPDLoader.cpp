@@ -25,6 +25,12 @@
 #include "llvm/Support/Process.h"
 #include "llvm/Support/raw_ostream.h"
 
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#endif
+
 namespace catalyst::quantum {
 
 // TODO: genericize this
@@ -154,16 +160,31 @@ void ensureLibpythonLoaded(std::string libpythonPath) {
 
 PythonRuleLoweringFn loadAndResolve(std::string libQPDPath, std::string libpythonPath) {
 #ifdef _WIN32
-    // The plugin calls into the MLIR and LLVM code of this executable, which links them
-    // statically. A Windows DLL can only use symbols that the executable exports, and MLIR's type
-    // IDs are data, which a DLL cannot import without dllimport declarations. The plugin is not
-    // built on Windows yet.
+    // On Windows, the plugin is linked into the `catalyst` executable: a DLL could not use the MLIR
+    // and LLVM code that the executable links statically. The executable exports the plugin's entry
+    // point, and loads python3.dll when the plugin first calls into Python (/DELAYLOAD). Load the
+    // Python of the frontend first, so that python3.dll resolves to it: if it cannot be loaded, the
+    // first call into Python would end the process.
     (void)libQPDPath;
-    (void)libpythonPath;
-    llvm::errs() << "[QPD-loader] Decomposition rules written in Python are not supported on "
-                    "Windows yet.\n";
-    return nullptr;
-#endif
+    ensureLibpythonLoaded(libpythonPath);
+    if (GetModuleHandleW(L"python3.dll") == nullptr) {
+        llvm::errs() << "[QPD-loader] python3.dll is not loaded: set the `CATALYST_LIBPYTHON` "
+                        "environment variable to the python3XY.dll of your Python installation.\n";
+        return nullptr;
+    }
+    auto *getLoweringFunction = reinterpret_cast<void *(*)()>(
+        GetProcAddress(GetModuleHandleW(nullptr), "getPythonRuleLoweringFunction"));
+    if (!getLoweringFunction) {
+        llvm::errs() << "[QPD-loader] this executable does not include the plugin: symbol "
+                        "'getPythonRuleLoweringFunction' not found\n";
+        return nullptr;
+    }
+    auto *sym = reinterpret_cast<PythonRuleLoweringFn>(getLoweringFunction());
+    if (!sym) {
+        llvm::errs() << "[QPD-loader] the plugin could not find the data it uses in python3.dll\n";
+    }
+    return sym;
+#else
     std::string path = resolvePluginPath(libQPDPath);
     if (path.empty()) {
         llvm::errs() << "[QPD-loader] The plugin path could not be resolved.\n";
@@ -201,6 +222,7 @@ PythonRuleLoweringFn loadAndResolve(std::string libQPDPath, std::string libpytho
                      << path << "'\n";
     }
     return sym;
+#endif
 }
 
 } // namespace

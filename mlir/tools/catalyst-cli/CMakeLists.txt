@@ -77,4 +77,17 @@ if(WIN32)
     else()
         message(STATUS "LLD not found: catalyst.exe is built without its linker (catalyst lld-link)")
     endif()
+
+    # The plugin of Python decomposition rules is linked into the executable on Windows (see
+    # lib/Quantum/Transforms/QuantumPythonDecompositions/CMakeLists.txt). QPDLoader.cpp finds its
+    # entry point among the executable's exports, so keep the object that defines it. python3.dll
+    # is loaded when the plugin first calls into Python, after QPDLoader.cpp has loaded the Python
+    # of the frontend: `catalyst` runs without Python otherwise. Python's data, which cannot be
+    # delay-loaded, comes from QuantumPythonDecompositionsData instead.
+    target_link_libraries(catalyst-cli PRIVATE
+        QuantumPythonDecompositionsData QuantumPythonDecompositions delayimp)
+    target_link_options(catalyst-cli PRIVATE
+        /INCLUDE:getPythonRuleLoweringFunction
+        /DELAYLOAD:python3.dll
+    )
 endif()

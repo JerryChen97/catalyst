@@ -56,6 +56,35 @@ class TracingError : public QPDError {
                    moduleName + " with args " + args + ": " + error) {}
 };
 
+/**
+ * @brief The message of an error, with the traceback of a Python error. The GIL must be held.
+ *
+ * With the limited Python API (the plugin of Windows, linked against python3.dll), nanobind's
+ * python_error::what() formats the traceback with Python's traceback module, and ends the process
+ * if that fails: what() cannot throw. Format Python errors here instead, where a failure can be
+ * reported.
+ */
+inline std::string describeError(const std::exception &error) {
+#ifdef Py_LIMITED_API
+    if (const auto *pythonError = dynamic_cast<const nb::python_error *>(&error)) {
+        try {
+            nb::object lines =
+                nb::module_::import_("traceback").attr("format_exception")(pythonError->value());
+            return nb::cast<std::string>(nb::str("").attr("join")(lines));
+        } catch (const std::exception &) {
+            PyErr_Clear();
+            try {
+                return nb::cast<std::string>(nb::str(pythonError->value()));
+            } catch (const std::exception &) {
+                PyErr_Clear();
+                return "a Python error that could not be formatted";
+            }
+        }
+    }
+#endif
+    return error.what();
+}
+
 class PyInterpreterGuard {
   public:
     PyInterpreterGuard(const PyInterpreterGuard &) = delete;
@@ -76,7 +105,7 @@ class PyInterpreterGuard {
         try {
             return std::invoke(std::forward<T>(func));
         } catch (const nb::python_error &e) {
-            throw QPDError(e.what());
+            throw QPDError(describeError(e));
         }
     }
 
@@ -90,7 +119,7 @@ class PyInterpreterGuard {
 
             nb::exec(sitePackagesScript, scope);
         } catch (const nb::python_error &e) {
-            std::cerr << "Failed to load site-packages: " << e.what();
+            std::cerr << "Failed to load site-packages: " << describeError(e);
             return;
         }
     }

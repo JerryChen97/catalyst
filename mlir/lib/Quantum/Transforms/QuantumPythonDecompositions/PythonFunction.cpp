@@ -329,8 +329,9 @@ bool pythonRuleLowering(llvm::ArrayRef<catalyst::quantum::DecomposableOp> ops,
                 nb::object pythonResult = wrapperFunction(requests, availableEntries);
                 return nb::borrow<nb::str>(pythonResult).c_str();
             } catch (const std::exception &error) {
-                throw QuantumPythonDecompositions::TracingError(moduleName, functionName,
-                                                                tracingContext, error.what());
+                throw QuantumPythonDecompositions::TracingError(
+                    moduleName, functionName, tracingContext,
+                    QuantumPythonDecompositions::describeError(error));
             }
         });
         return true;
@@ -347,6 +348,18 @@ bool pythonRuleLowering(llvm::ArrayRef<catalyst::quantum::DecomposableOp> ops,
 #define QPD_EXPORT __attribute__((visibility("default")))
 #endif
 
+#ifdef _WIN32
+// On Windows, the plugin is linked into the `catalyst` executable, which loads python3.dll on
+// demand. Fill in the addresses of the Python data that the plugin uses first: they cannot be
+// loaded on demand (see generate_python_data_imports.py).
+extern "C" bool qpdResolvePythonData();
+#endif
+
 extern "C" QPD_EXPORT void *getPythonRuleLoweringFunction() {
+#ifdef _WIN32
+    if (!qpdResolvePythonData()) {
+        return nullptr;
+    }
+#endif
     return reinterpret_cast<void *>(pythonRuleLowering);
 }

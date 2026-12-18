@@ -21,7 +21,8 @@
   (`catalyst lld-link`), against import libraries of the system DLLs that the wheel ships: users
   need neither LLVM nor the Visual Studio Build Tools. A compiler named by `$CATALYST_CC` is tried
   first, and the `clang` driver of an LLVM installation, with the MSVC runtime of the Visual Studio
-  Build Tools, last. Python decomposition rules, asynchronous QNodes,
+  Build Tools, last. On Windows, the plugin of Python decomposition rules is linked into the
+  compiler, which loads Python only when it compiles such rules. Asynchronous QNodes,
   `catalyst.debug.compile_executable`, and the OpenQASM, OQC and OQD devices are not available on
   Windows yet.
   [(#XXXX)](https://github.com/PennyLaneAI/catalyst/pull/XXXX)

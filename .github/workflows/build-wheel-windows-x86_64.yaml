@@ -513,7 +513,8 @@ jobs:
         # The frontend uses jaxlib's MLIR Python extensions and only needs the Python sources of
         # the mlir_quantum package (QuantumPythonModules.sources.*), not its C extensions, which
         # cannot link on Windows without the MLIR C API library they leave unresolved on Linux.
-        # The Python decomposition plugin is not built on Windows yet (see QPDLoader.cpp).
+        # catalyst-cli includes the plugin of Python decomposition rules on Windows, whose build
+        # runs llvm-nm: the runner's LLVM provides it.
         $python_sources = ninja -C $env:BUILD_ROOT\quantum -t targets all | ForEach-Object {
           if ($_ -match '^(QuantumPythonModules\.sources\.[^:]+):') { $matches[1] }
         }
