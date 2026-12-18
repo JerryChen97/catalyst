@@ -59,6 +59,20 @@ def run_writing_command(command: List[str], compile_options: Optional[CompileOpt
     subprocess.run(command, check=True)
 
 
+def _get_cli_environment():
+    """Return the environment of the ``catalyst`` executable.
+
+    The compiler embeds Python to compile decomposition rules written in Python, and adds the
+    site-packages of the virtual environment that ``VIRTUAL_ENV`` names. A virtual environment's
+    Python does not set it unless the environment is activated (as when an IDE or a script runs
+    ``<venv>/bin/python`` or ``<venv>\\Scripts\\python.exe`` directly), and the compiler would then
+    miss Catalyst and PennyLane: name the virtual environment that runs this frontend.
+    """
+    if sys.prefix == sys.base_prefix or os.environ.get("VIRTUAL_ENV"):
+        return None
+    return {**os.environ, "VIRTUAL_ENV": sys.prefix}
+
+
 class LinkerDriver:
     """Compiler used to drive the linking stage.
     In order to avoid relying on a single linker at run time and allow the user some flexibility,
@@ -708,7 +722,9 @@ class Compiler:
             try:
                 if self.options.verbose:
                     print(f"[SYSTEM] {' '.join(cmd)}", file=self.options.logfile)
-                result = subprocess.run(cmd, check=True, capture_output=True, text=True)
+                result = subprocess.run(
+                    cmd, check=True, capture_output=True, text=True, env=_get_cli_environment()
+                )
                 if self.options.verbose or os.getenv("ENABLE_DIAGNOSTICS"):
                     if result.stdout:
                         print(result.stdout.strip(), file=self.options.logfile)
