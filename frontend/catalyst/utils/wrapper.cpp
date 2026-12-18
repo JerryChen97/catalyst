@@ -178,9 +178,11 @@ nb::list move_returns(void *memref_array_ptr, nb::object result_desc, nb::object
         // sent as an input to the generated function.
         // Upon following entries it is extended with the numpy.arrays
         // which are the output of the generated function.
-        PyObject *pyLong = PyLong_FromLong(reinterpret_cast<size_t>(memref->allocated));
+        // The key must match the lookup above, which reads the full address: long is only 32 bits
+        // on Windows, so PyLong_FromLong would truncate it there.
+        PyObject *pyLong = PyLong_FromSize_t(reinterpret_cast<size_t>(memref->allocated));
         if (!pyLong) {
-            throw std::runtime_error("PyLong_FromLong failed.");
+            throw std::runtime_error("PyLong_FromSize_t failed.");
         }
 
         numpy_arrays[pyLong] = nb::borrow(new_array); // nb::borrow increments ref count by 1

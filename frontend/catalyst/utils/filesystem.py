@@ -16,6 +16,7 @@ Functions to interface with the filesystem.
 """
 
 import pathlib
+import re
 import shutil
 import sys
 import tempfile
@@ -105,6 +106,10 @@ class WorkspaceManager:
     @staticmethod
     def _get_preferred_abspath(name, path=None):
         preferred_path = pathlib.Path(path) if path is not None else WorkspaceManager.tempdir
+        if sys.platform == "win32":  # pragma: no cover
+            # Function names such as "<lambda>" or "<grad: f>" contain characters that Windows does
+            # not allow in file names.
+            name = re.sub(r'[<>:"/\\|?*]', "_", name)
         preferred_name = pathlib.Path(name)
         return preferred_path, preferred_name
 
