@@ -25,6 +25,12 @@ execute_process(
 )
 find_package(nanobind CONFIG REQUIRED)
 
+# These modules run in the Python process, where a package may have loaded an older msvcp140.dll,
+# which does not support the constexpr constructor of std::mutex since Visual Studio 2022 17.10.
+if(WIN32)
+    add_compile_definitions(_DISABLE_CONSTEXPR_MUTEX_CONSTRUCTOR)
+endif()
+
 # Source file list for `wrapper` module
 set(WRAPPER_SRC_FILES
     wrapper.cpp

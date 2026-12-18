@@ -86,6 +86,11 @@ if(WIN32)
     add_compile_definitions(_CRT_SECURE_NO_WARNINGS)
     # The Microsoft C runtime defines M_PI, M_SQRT2, ... in <cmath> only with _USE_MATH_DEFINES.
     add_compile_definitions(_USE_MATH_DEFINES)
+    # Since Visual Studio 2022 17.10, std::mutex has a constexpr constructor that older versions of
+    # msvcp140.dll do not support: the runtime runs in the Python process, where a package may have
+    # loaded an older msvcp140.dll first, and std::mutex would then crash. Keep the former
+    # constructor, which all versions of msvcp140.dll support.
+    add_compile_definitions(_DISABLE_CONSTEXPR_MUTEX_CONSTRUCTOR)
     # The runtime's C API (extern "C") reports errors by throwing C++ exceptions, which its callers
     # catch. With CMake's default /EHsc, MSVC and clang-cl assume that extern "C" functions never
     # throw and drop the handlers around their calls, so the exceptions escape. /EHs keeps them.
