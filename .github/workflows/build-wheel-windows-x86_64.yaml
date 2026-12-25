@@ -574,7 +574,7 @@ jobs:
       with:
         name: catalyst-windows_x86_64-wheel-abi3.zip
         path: ${{ github.workspace }}/dist/
-        retention-days: 14
+        retention-days: 90
 
   test-wheels:
     needs: [constants, catalyst-windows-wheels-x86_64]
@@ -740,4 +740,4 @@ jobs:
         name: pytest-windows-py-${{ matrix.python_version }}
         path: pytest-windows.xml
         if-no-files-found: ignore
-        retention-days: 14
+        retention-days: 90

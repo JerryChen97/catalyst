@@ -1,0 +1,174 @@
+name: Check the Windows test build
+# Keeps the Windows wheel that testers use, and runs the install and test steps that testers follow
+# on it. The wheel is not rebuilt: the same file is uploaded again, for 90 days.
+permissions:
+  contents: read
+  actions: read
+on:
+  push:
+    branches: [ windows-test-prep ]
+  workflow_dispatch:
+
+env:
+  # The run of "Build Catalyst Wheel on Windows (x86_64)" that built the wheel.
+  WHEEL_RUN_ID: "50438967708"
+  WHEEL_ARTIFACT: catalyst-windows_x86_64-wheel-abi3.zip
+
+jobs:
+  keep-wheel:
+    name: Keep the wheel
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+    - name: Download the wheel
+      uses: actions/download-artifact@v4
+      with:
+        name: ${{ env.WHEEL_ARTIFACT }}
+        path: dist
+        run-id: ${{ env.WHEEL_RUN_ID }}
+        github-token: ${{ github.token }}
+
+    - name: Show its checksum
+      run: |
+        cd dist
+        for wheel in $(find . -name '*.whl'); do
+          echo "::notice title=Wheel::$(sha256sum "$wheel") $(stat -c %s "$wheel") bytes"
+        done
+
+    - name: Upload it again
+      uses: actions/upload-artifact@v4
+      with:
+        name: ${{ env.WHEEL_ARTIFACT }}
+        path: dist/
+        if-no-files-found: error
+        retention-days: 90
+
+  tester-steps:
+    name: Tester steps (Python ${{ matrix.python_version }}, ${{ matrix.device }})
+    needs: [keep-wheel]
+    runs-on: windows-2022
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        python_version: ["3.12", "3.13", "3.14"]
+        # null.qubit runs with Visual Studio, LLVM and the Windows SDK moved away;
+        # lightning.qubit builds Lightning from source with them.
+        device: [ null.qubit, lightning.qubit ]
+    defaults:
+      run:
+        # Windows PowerShell 5.1, which is what testers have.
+        shell: powershell
+        working-directory: C:\qjit-test
+
+    steps:
+    - name: Create the test folder
+      working-directory: C:\
+      run: New-Item -ItemType Directory C:\qjit-test | Out-Null
+
+    - name: Setup Python version
+      uses: actions/setup-python@v5
+      with:
+        python-version: ${{ matrix.python_version }}
+
+    - name: Download the wheel
+      uses: actions/download-artifact@v4
+      with:
+        name: ${{ env.WHEEL_ARTIFACT }}
+        path: C:\qjit-test
+
+    - name: Install
+      run: |
+        python -m venv qjit-test
+        $py = (Resolve-Path .\qjit-test\Scripts\python.exe).Path
+        $wheel = (Get-ChildItem -Recurse -Filter pennylane_catalyst-*win_amd64.whl | Select-Object -First 1).FullName
+        # 1. The two pre-release packages from TestPyPI, checked against known fingerprints. Nothing else comes from there.
+        @"
+        pennylane2==2.0.0.dev15 --hash=sha256:1fd56200de7b346bd6f566dcd621e14cde9166365d758367594d62ca28b9eb00
+        pennylane_lightning==0.46.0rc6 --hash=sha256:3a444599cd1d9f75f7d94123ac6e23e6a44955ae9d1fd64f385f5b1726a98998 --hash=sha256:f52b756d37b4992839be0b5d951c174ddb0dc2d550c6a6e804bd7655bdc1e6af --hash=sha256:184ccea109d5d5bc737837365072fc112a73e9f8d8a1f2712131266ec73c3e77 --hash=sha256:f3ab004c86e75b0a95177a2d659d80e91bd0079c6c9b6cd8ad71c4ecd3519ce7
+        "@ | Set-Content testpypi-pins.txt
+        & $py -m pip install --no-deps --require-hashes --index-url https://test.pypi.org/simple/ -r testpypi-pins.txt
+        if ($LASTEXITCODE) { exit $LASTEXITCODE }
+        # 2. The wheel and every other dependency, from PyPI only.
+        & $py -m pip install $wheel "pennylane2==2.0.0.dev15" "pennylane_lightning==0.46.0rc6"
+        if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+    - name: Write the smoke test
+      run: |
+        @'
+        import os
+
+        import jax.numpy as jnp
+        import numpy as np
+        import pennylane2 as qp
+
+        import catalyst
+        from catalyst import qjit
+
+        for backend in os.environ.get("BACKENDS", "null.qubit").split(","):
+            dev = qp.device(backend, wires=2)
+
+            @qjit
+            @qp.qnode(dev)
+            def circuit(x):
+                qp.RX(x, wires=0)
+                qp.CNOT(wires=[0, 1])
+                return qp.expval(qp.PauliZ(1))
+
+            result = circuit(0.5)
+            print(backend, result)
+            if backend == "lightning.qubit":
+                assert np.allclose(result, np.cos(0.5))
+
+
+        @qjit
+        def linalg(a):
+            return jnp.linalg.solve(a, jnp.array([1.0, 2.0]))
+
+
+        assert np.allclose(linalg(jnp.array([[2.0, 0.0], [0.0, 4.0]])), [0.5, 0.5])
+
+
+        @qjit
+        def gradient(x):
+            return catalyst.grad(lambda y: y**3)(x)
+
+
+        assert np.allclose(gradient(2.0), 12.0)
+        print("Smoke tests passed")
+        '@ | Set-Content smoke_test.py
+
+    - name: Move the developer tools away
+      if: matrix.device == 'null.qubit'
+      run: |
+        $tools = "C:\Program Files\Microsoft Visual Studio", "C:\Program Files (x86)\Microsoft Visual Studio", "C:\Program Files\LLVM", "C:\Program Files (x86)\Windows Kits"
+        foreach ($folder in $tools) {
+          if (Test-Path $folder) { Rename-Item $folder ((Split-Path $folder -Leaf) + " away") -ErrorAction Stop }
+        }
+        foreach ($tool in "cl", "clang", "clang-cl", "link", "lld-link") {
+          Get-Command "$tool.exe" -ErrorAction SilentlyContinue | ForEach-Object { Write-Output "::warning title=Still on PATH::$($_.Source)" }
+        }
+
+    - name: Build Lightning
+      if: matrix.device == 'lightning.qubit'
+      run: |
+        $py = (Resolve-Path .\qjit-test\Scripts\python.exe).Path
+        git clone --depth 1 --branch windows-native https://github.com/JerryChen97/catalyst.git catalyst-src
+        git clone --depth 1 --branch windows-catalyst-plugin https://github.com/JerryChen97/pennylane-lightning.git lightning-src
+        $env:CMAKE_ARGS = "-DLIGHTNING_CATALYST_SRC_PATH=" + ((Resolve-Path .\catalyst-src).Path -replace '\\', '/')
+        $env:SCIPY_OPENBLAS32 = & $py -c "import scipy_openblas32; print(scipy_openblas32.get_lib_dir())"
+        & $py -m pip install --no-deps --force-reinstall .\lightning-src
+        if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+    - name: Run the smoke test
+      env:
+        BACKENDS: ${{ matrix.device == 'null.qubit' && 'null.qubit' || 'null.qubit,lightning.qubit' }}
+      run: |
+        $py = (Resolve-Path .\qjit-test\Scripts\python.exe).Path
+        $output = & $py smoke_test.py
+        $code = $LASTEXITCODE
+        $output
+        Write-Output "::notice title=Smoke test (Python ${{ matrix.python_version }})::$($output -join ' | ')"
+        $packages = & $py -m pip list --format=freeze | Select-String -Pattern "^(pennylane|jax|numpy|scipy)"
+        Write-Output "::notice title=Packages (Python ${{ matrix.python_version }})::$($packages -join ', ')"
+        exit $code
